@@ -20,11 +20,9 @@ if(NOT CUBISM_FRAMEWORK_DIR)
     GIT_REPOSITORY https://github.com/Live2D/CubismNativeFramework.git
     GIT_TAG 145155d2c5bdd8d23475cef9cc3ab46d3220190c # 5-r.5
     GIT_SHALLOW FALSE
+    SOURCE_SUBDIR do-not-add-subdirectory # just download, don't build their CMake project
   )
-  FetchContent_GetProperties(cubism_framework_src)
-  if(NOT cubism_framework_src_POPULATED)
-    FetchContent_Populate(cubism_framework_src)
-  endif()
+  FetchContent_MakeAvailable(cubism_framework_src)
   set(CUBISM_FRAMEWORK_DIR "${cubism_framework_src_SOURCE_DIR}")
 endif()
 
@@ -34,11 +32,9 @@ if(NOT CUBISM_CORE_DIR)
     URL https://files.pythonhosted.org/packages/a2/52/4655c6d861d0b6ad5984d6bc59a45bac7221bb0c4d8373d971e6e5ee4a1d/live2d_py-1.1.1.tar.gz
     URL_HASH SHA256=ef3776034a3e0e0b128819e85e6fba875f008f138812f49b164f34505174e7fe
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR do-not-add-subdirectory
   )
-  FetchContent_GetProperties(cubism_core_src)
-  if(NOT cubism_core_src_POPULATED)
-    FetchContent_Populate(cubism_core_src)
-  endif()
+  FetchContent_MakeAvailable(cubism_core_src)
   set(CUBISM_CORE_DIR "${cubism_core_src_SOURCE_DIR}/Live2D/V3/Core")
 endif()
 
