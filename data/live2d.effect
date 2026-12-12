@@ -1,0 +1,106 @@
+// Live2D drawing for OBS. Textures are premultiplied alpha.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d mask_tex;
+uniform float4 mul_color;  // rgb = multiply colour, a = opacity
+uniform float4 scr_color;  // rgb = screen colour
+uniform float4 mask_rect;  // x = left, y = top, z = 1/width, w = 1/height (model units)
+
+sampler_state tex_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state mask_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertIn {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+struct VertOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+	float2 muv : TEXCOORD1;
+};
+
+VertOut VSMain(VertIn v)
+{
+	VertOut o;
+	o.pos = mul(float4(v.pos.xy, 0.0, 1.0), ViewProj);
+	o.uv  = float2(v.uv.x, 1.0 - v.uv.y);
+	o.muv = float2((v.pos.x - mask_rect.x) * mask_rect.z, (mask_rect.y - v.pos.y) * mask_rect.w);
+	return o;
+}
+
+float4 shade(float2 uv)
+{
+	float4 c = image.Sample(tex_sampler, uv);
+	float3 rgb = c.rgb * mul_color.rgb;
+	rgb = (rgb + scr_color.rgb * c.a) - (rgb * scr_color.rgb);
+	return float4(rgb, c.a) * mul_color.a;
+}
+
+float4 PSNormal(VertOut v) : TARGET
+{
+	return shade(v.uv);
+}
+
+float4 PSMasked(VertOut v) : TARGET
+{
+	float m = mask_tex.Sample(mask_sampler, v.muv).a;
+	return shade(v.uv) * m;
+}
+
+float4 PSMaskedInv(VertOut v) : TARGET
+{
+	float m = mask_tex.Sample(mask_sampler, v.muv).a;
+	return shade(v.uv) * (1.0 - m);
+}
+
+float4 PSMask(VertOut v) : TARGET
+{
+	float a = image.Sample(tex_sampler, v.uv).a;
+	return float4(a, a, a, a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSMain(v);
+		pixel_shader  = PSNormal(v);
+	}
+}
+
+technique DrawMasked
+{
+	pass
+	{
+		vertex_shader = VSMain(v);
+		pixel_shader  = PSMasked(v);
+	}
+}
+
+technique DrawMaskedInv
+{
+	pass
+	{
+		vertex_shader = VSMain(v);
+		pixel_shader  = PSMaskedInv(v);
+	}
+}
+
+technique Mask
+{
+	pass
+	{
+		vertex_shader = VSMain(v);
+		pixel_shader  = PSMask(v);
+	}
+}

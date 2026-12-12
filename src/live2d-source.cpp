@@ -1,0 +1,733 @@
+// The OBS source: "Live2D VTuber".
+#include "l2d-model.hpp"
+#include "l2d-renderer.hpp"
+#include "lipsync.hpp"
+#include "vts-api.hpp"
+#include "vts-config.hpp"
+#include "cursor.hpp"
+#include "util-files.hpp"
+#include "plugin-support.h"
+
+#include <obs-module.h>
+#include <media-io/audio-io.h>
+#include <util/platform.h>
+
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <string>
+#include <thread>
+
+// ===================== settings (tweak defaults here) =====================
+static const int DEFAULT_FPS = 30;              // model updates per second
+static const int DEFAULT_HEIGHT = 1080;         // render height in pixels
+static const double DEFAULT_MASK_QUALITY = 0.5; // clipping-mask resolution vs output
+static const int DEFAULT_FOLLOW = 60;           // % how strongly head/eyes follow the mouse
+static const int DEFAULT_FOLLOW_SMOOTH = 50;    // % smoothing of the follow
+static const int DEFAULT_MIC_SENS = 12;         // dB boost before the mouth reacts
+static const int DEFAULT_MIC_GATE = -50;        // dBFS, quieter than this = mouth closed
+static const int DEFAULT_VTS_PORT = 8001;
+static const float MAX_HEAD_ANGLE = 30.0f;      // degrees at full follow
+// =========================================================================
+
+#define S_MODEL "model_path"
+#define S_SNAPSHOT "vts_snapshot"
+#define S_TOKEN "vts_token"
+#define S_PORT "vts_port"
+#define S_AUDIO "audio_source"
+#define S_SENS "mic_sensitivity"
+#define S_GATE "mic_gate"
+#define S_VOWELS "vowels"
+#define S_FOLLOW "follow_mouse"
+#define S_FOLLOW_SMOOTH "follow_smooth"
+#define S_BLINK "auto_blink"
+#define S_BREATH "auto_breath"
+#define S_FPS "fps"
+#define S_HEIGHT "render_height"
+#define S_MASKQ "mask_quality"
+
+#define T(x) obs_module_text(x)
+
+struct L2DSource {
+	obs_source_t *source = nullptr;
+
+	// settings (copied in update(), read on the video thread)
+	std::mutex settingsLock;
+	std::string modelPath;
+	std::string audioName;
+	int fps = DEFAULT_FPS;
+	int height = DEFAULT_HEIGHT;
+	float maskQuality = (float)DEFAULT_MASK_QUALITY;
+	float follow = DEFAULT_FOLLOW / 100.0f;
+	float followSmooth = DEFAULT_FOLLOW_SMOOTH / 100.0f;
+	bool blinkOn = true, breathOn = true;
+	int vtsPort = DEFAULT_VTS_PORT;
+	std::string token;
+	std::string snapshotJson;
+	bool snapshotChanged = false;
+
+	// model (video/graphics thread only)
+	std::string loadedPath;
+	std::unique_ptr<L2DModel> model;
+	std::unique_ptr<L2DRenderer> renderer;
+	gs_effect_t *effect = nullptr;
+	std::string vtsConfigPath;
+	int64_t vtsConfigMtime = 0;
+	float configCheck = 0;
+	std::string loadError;
+
+	// animation state
+	float accum = 0;
+	bool dirty = true;
+	float time = 0;
+	float lookX = 0, lookY = 0;
+	float blinkTimer = 3, blinkPhase = -1;
+	std::mt19937 rng{std::random_device{}()};
+
+	// audio
+	LipSync lip;
+	obs_weak_source_t *audioWeak = nullptr;
+	std::string attachedAudio;
+	float audioCheck = 0;
+
+	// VTS snapshot worker
+	std::thread worker;
+	std::atomic<bool> working{false};
+	std::mutex resultLock;
+	bool resultReady = false;
+	VtsSnapshotResult result;
+
+	std::mutex statusLock;
+	std::string vtsStatus;
+};
+
+// ---------------------------------------------------------------------------
+// audio
+
+static void audio_cb(void *param, obs_source_t *, const struct audio_data *audio, bool muted)
+{
+	L2DSource *s = (L2DSource *)param;
+	if (!audio || !audio->frames)
+		return;
+	size_t channels = audio_output_get_channels(obs_get_audio());
+	unsigned rate = audio_output_get_sample_rate(obs_get_audio());
+	std::vector<float> mono(audio->frames, 0.0f);
+	if (!muted) {
+		size_t used = 0;
+		for (size_t c = 0; c < channels && c < MAX_AV_PLANES; c++) {
+			const float *d = (const float *)audio->data[c];
+			if (!d)
+				continue;
+			for (size_t i = 0; i < audio->frames; i++)
+				mono[i] += d[i];
+			used++;
+		}
+		if (used > 1)
+			for (auto &v : mono)
+				v /= (float)used;
+	}
+	s->lip.Push(mono.data(), mono.size(), rate);
+}
+
+static void detach_audio(L2DSource *s)
+{
+	if (s->audioWeak) {
+		obs_source_t *a = obs_weak_source_get_source(s->audioWeak);
+		if (a) {
+			obs_source_remove_audio_capture_callback(a, audio_cb, s);
+			obs_source_release(a);
+		}
+		obs_weak_source_release(s->audioWeak);
+		s->audioWeak = nullptr;
+	}
+	s->attachedAudio.clear();
+	s->lip.Reset();
+}
+
+static void check_audio(L2DSource *s, const std::string &want)
+{
+	// Re-attach if the chosen mic changed or the old one went away.
+	if (s->audioWeak) {
+		obs_source_t *a = obs_weak_source_get_source(s->audioWeak);
+		bool alive = a != nullptr;
+		obs_source_release(a);
+		if (alive && s->attachedAudio == want)
+			return;
+		detach_audio(s);
+	}
+	if (want.empty())
+		return;
+	obs_source_t *a = obs_get_source_by_name(want.c_str());
+	if (!a)
+		return;
+	obs_source_add_audio_capture_callback(a, audio_cb, s);
+	s->audioWeak = obs_source_get_weak_source(a);
+	s->attachedAudio = want;
+	obs_source_release(a);
+}
+
+// ---------------------------------------------------------------------------
+// model loading (video thread)
+
+static void set_vts_status(L2DSource *s, const std::string &text)
+{
+	std::lock_guard<std::mutex> g(s->statusLock);
+	s->vtsStatus = text;
+}
+
+static void load_model(L2DSource *s, const std::string &path)
+{
+	obs_enter_graphics();
+	s->renderer.reset();
+	obs_leave_graphics();
+	s->model.reset();
+	s->loadedPath = path;
+	s->loadError.clear();
+	s->vtsConfigPath.clear();
+	s->vtsConfigMtime = 0;
+	if (path.empty())
+		return;
+
+	auto model = std::make_unique<L2DModel>();
+	std::string err;
+	if (!model->Load(path, err)) {
+		s->loadError = err;
+		obs_log(LOG_WARNING, "Couldn't load '%s': %s", path.c_str(), err.c_str());
+		return;
+	}
+
+	s->vtsConfigPath = vts_find_config(model->ModelDir(), file_name(path));
+	s->vtsConfigMtime = file_mtime(s->vtsConfigPath);
+	model->SetVtsConfig(vts_load_config(s->vtsConfigPath));
+	{
+		std::lock_guard<std::mutex> g(s->settingsLock);
+		model->SetSnapshot(vts_snapshot_from_json(s->snapshotJson.c_str()));
+		s->snapshotChanged = false;
+	}
+
+	obs_enter_graphics();
+	if (!s->effect) {
+		char *file = obs_module_file("live2d.effect");
+		char *errors = nullptr;
+		s->effect = gs_effect_create_from_file(file, &errors);
+		if (!s->effect)
+			obs_log(LOG_ERROR, "Effect failed: %s", errors ? errors : "?");
+		bfree(errors);
+		bfree(file);
+	}
+	auto renderer = std::make_unique<L2DRenderer>();
+	bool ok = s->effect && renderer->Init(*model, s->effect, err);
+	obs_leave_graphics();
+	if (!ok) {
+		s->loadError = err.empty() ? "Graphics setup failed." : err;
+		obs_log(LOG_WARNING, "Couldn't prepare '%s' for drawing: %s", path.c_str(), s->loadError.c_str());
+		obs_enter_graphics();
+		renderer.reset();
+		obs_leave_graphics();
+		return;
+	}
+	s->model = std::move(model);
+	s->renderer = std::move(renderer);
+	s->dirty = true;
+	obs_log(LOG_INFO, "Loaded '%s' (VTS settings: %s, toggles on: %d, copied settings: %d)", path.c_str(),
+		s->vtsConfigPath.empty() ? "none" : s->vtsConfigPath.c_str(), s->model->ActiveExpressionCount(),
+		s->model->FrozenParamCount());
+	for (const auto &m : s->model->MissingExpressions())
+		obs_log(LOG_WARNING, "Expression file not found in model folder: %s", m.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// OBS callbacks
+
+static const char *l2d_get_name(void *)
+{
+	return T("SourceName");
+}
+
+static void l2d_update(void *data, obs_data_t *settings)
+{
+	L2DSource *s = (L2DSource *)data;
+	std::lock_guard<std::mutex> g(s->settingsLock);
+	s->modelPath = obs_data_get_string(settings, S_MODEL);
+	s->audioName = obs_data_get_string(settings, S_AUDIO);
+	s->fps = (int)obs_data_get_int(settings, S_FPS);
+	if (s->fps < 5)
+		s->fps = DEFAULT_FPS;
+	s->height = (int)obs_data_get_int(settings, S_HEIGHT);
+	if (s->height < 64)
+		s->height = DEFAULT_HEIGHT;
+	s->maskQuality = (float)obs_data_get_double(settings, S_MASKQ);
+	if (s->maskQuality <= 0)
+		s->maskQuality = (float)DEFAULT_MASK_QUALITY;
+	s->follow = (float)obs_data_get_int(settings, S_FOLLOW) / 100.0f;
+	s->followSmooth = (float)obs_data_get_int(settings, S_FOLLOW_SMOOTH) / 100.0f;
+	s->blinkOn = obs_data_get_bool(settings, S_BLINK);
+	s->breathOn = obs_data_get_bool(settings, S_BREATH);
+	s->vtsPort = (int)obs_data_get_int(settings, S_PORT);
+	s->token = obs_data_get_string(settings, S_TOKEN);
+	std::string snap = obs_data_get_string(settings, S_SNAPSHOT);
+	if (snap != s->snapshotJson) {
+		s->snapshotJson = snap;
+		s->snapshotChanged = true;
+	}
+	s->lip.SetOptions((float)obs_data_get_int(settings, S_SENS), (float)obs_data_get_int(settings, S_GATE),
+			  obs_data_get_bool(settings, S_VOWELS));
+	s->dirty = true;
+}
+
+static void *l2d_create(obs_data_t *settings, obs_source_t *source)
+{
+	L2DSource *s = new L2DSource();
+	s->source = source;
+	l2d_update(s, settings);
+	return s;
+}
+
+static void l2d_destroy(void *data)
+{
+	L2DSource *s = (L2DSource *)data;
+	if (s->worker.joinable())
+		s->worker.join();
+	detach_audio(s);
+	obs_enter_graphics();
+	s->renderer.reset();
+	if (s->effect)
+		gs_effect_destroy(s->effect);
+	obs_leave_graphics();
+	s->model.reset();
+	delete s;
+}
+
+static void l2d_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_string(settings, S_AUDIO, "Mic/Aux");
+	obs_data_set_default_int(settings, S_SENS, DEFAULT_MIC_SENS);
+	obs_data_set_default_int(settings, S_GATE, DEFAULT_MIC_GATE);
+	obs_data_set_default_bool(settings, S_VOWELS, true);
+	obs_data_set_default_int(settings, S_FOLLOW, DEFAULT_FOLLOW);
+	obs_data_set_default_int(settings, S_FOLLOW_SMOOTH, DEFAULT_FOLLOW_SMOOTH);
+	obs_data_set_default_bool(settings, S_BLINK, true);
+	obs_data_set_default_bool(settings, S_BREATH, true);
+	obs_data_set_default_int(settings, S_FPS, DEFAULT_FPS);
+	obs_data_set_default_int(settings, S_HEIGHT, DEFAULT_HEIGHT);
+	obs_data_set_default_double(settings, S_MASKQ, DEFAULT_MASK_QUALITY);
+	obs_data_set_default_int(settings, S_PORT, DEFAULT_VTS_PORT);
+}
+
+static uint32_t l2d_width(void *data)
+{
+	L2DSource *s = (L2DSource *)data;
+	if (!s->renderer)
+		return 0;
+	return (uint32_t)std::lround(s->height * s->renderer->CanvasAspect());
+}
+
+static uint32_t l2d_height(void *data)
+{
+	L2DSource *s = (L2DSource *)data;
+	return s->renderer ? (uint32_t)s->height : 0;
+}
+
+// Fake "face tracking" from mouse + timers + mic.
+static L2DInputs make_inputs(L2DSource *s, float dt, float follow, float followSmooth, bool blinkOn, bool breathOn)
+{
+	L2DInputs in;
+
+	float mx = 0, my = 0;
+	if (follow > 0 && cursor_get_normalized(&mx, &my)) {
+		mx = std::clamp(mx, -1.0f, 1.0f);
+		my = std::clamp(my, -1.0f, 1.0f);
+	} else {
+		mx = my = 0;
+	}
+	float tau = 0.03f + followSmooth * 0.5f; // seconds
+	float a = 1.0f - std::exp(-dt / tau);
+	s->lookX += (mx * follow - s->lookX) * a;
+	s->lookY += (my * follow - s->lookY) * a;
+	in.mouseX = mx;
+	in.mouseY = my;
+	in.faceX = s->lookX * MAX_HEAD_ANGLE;
+	in.faceY = s->lookY * MAX_HEAD_ANGLE;
+	in.faceZ = -s->lookX * s->lookY * 8.0f; // slight curious head tilt
+	in.eyeX = std::clamp(s->lookX * 1.2f, -1.0f, 1.0f);
+	in.eyeY = std::clamp(s->lookY * 1.2f, -1.0f, 1.0f);
+
+	// Blinking: random gap 2-6 s, close 0.08 s, hold 0.04 s, open 0.12 s
+	if (blinkOn) {
+		if (s->blinkPhase < 0) {
+			s->blinkTimer -= dt;
+			if (s->blinkTimer <= 0)
+				s->blinkPhase = 0;
+		}
+		if (s->blinkPhase >= 0) {
+			s->blinkPhase += dt;
+			float p = s->blinkPhase;
+			if (p < 0.08f)
+				in.blink = 1.0f - p / 0.08f;
+			else if (p < 0.12f)
+				in.blink = 0.0f;
+			else if (p < 0.24f)
+				in.blink = (p - 0.12f) / 0.12f;
+			else {
+				in.blink = 1.0f;
+				s->blinkPhase = -1;
+				std::uniform_real_distribution<float> gap(2.0f, 6.0f);
+				s->blinkTimer = gap(s->rng);
+			}
+		}
+	}
+
+	in.breath = breathOn ? 0.5f + 0.5f * std::sin(s->time * 2.0f * 3.14159265f / 3.6f) : 0.0f;
+
+	// Mouth from the mic
+	LipSyncResult lr = s->lip.Get(dt);
+	static const float openScale[5] = {1.0f, 0.45f, 0.4f, 0.7f, 0.8f};
+	static const float smile[5] = {0.5f, 0.95f, 0.3f, 0.8f, 0.3f};
+	static const float funnel[5] = {0.0f, 0.0f, 0.2f, 0.0f, 0.85f};
+	static const float pucker[5] = {0.0f, 0.0f, 0.75f, 0.0f, 0.2f};
+	float open = 0, sm = 0, fu = 0, pu = 0;
+	for (int v = 0; v < 5; v++) {
+		open += lr.vowel[v] * openScale[v];
+		sm += lr.vowel[v] * (smile[v] - 0.5f);
+		fu += lr.vowel[v] * funnel[v];
+		pu += lr.vowel[v] * pucker[v];
+		in.vowel[v] = lr.vowel[v] * lr.volume;
+	}
+	in.volume = lr.volume;
+	in.mouthOpen = std::clamp(lr.volume * open, 0.0f, 1.0f);
+	in.mouthSmile = 0.5f + sm * lr.volume;
+	in.mouthFunnel = fu * lr.volume;
+	in.mouthPucker = pu * lr.volume;
+	return in;
+}
+
+static void apply_snapshot_result(L2DSource *s)
+{
+	VtsSnapshotResult r;
+	{
+		std::lock_guard<std::mutex> g(s->resultLock);
+		if (!s->resultReady)
+			return;
+		r = s->result;
+		s->resultReady = false;
+	}
+
+	obs_data_t *settings = obs_source_get_settings(s->source);
+	if (!r.newToken.empty())
+		obs_data_set_string(settings, S_TOKEN, r.newToken.c_str());
+
+	if (r.ok && s->model) {
+		// Make sure VTS has the same model loaded as OBS.
+		const VtsConfig &cfg = s->model->Config();
+		bool sameModel = same_name_nocase(r.vtsModelFile, s->model->Model3Path()) ||
+				 (!cfg.modelID.empty() && cfg.modelID == r.snapshot.modelID);
+		if (!sameModel) {
+			r.ok = false;
+			r.message = "VTube Studio has a different model loaded (" + r.vtsModelFile +
+				    "). Load the same model in VTS, then try again.";
+		}
+	}
+	if (r.ok) {
+		std::string json = vts_snapshot_to_json(r.snapshot);
+		obs_data_set_string(settings, S_SNAPSHOT, json.c_str());
+		{
+			std::lock_guard<std::mutex> g(s->settingsLock);
+			s->snapshotJson = json;
+			s->snapshotChanged = true;
+		}
+		set_vts_status(s, "✅ Copied your look from VTube Studio (" + r.snapshot.takenAt + "). You can close VTS now.");
+	} else {
+		set_vts_status(s, "⚠️ " + r.message);
+	}
+	obs_data_release(settings);
+	obs_source_update_properties(s->source);
+}
+
+static void l2d_tick(void *data, float seconds)
+{
+	L2DSource *s = (L2DSource *)data;
+
+	std::string path, audio;
+	int fps;
+	float follow, followSmooth;
+	bool blinkOn, breathOn, snapChanged;
+	std::string snapJson;
+	{
+		std::lock_guard<std::mutex> g(s->settingsLock);
+		path = s->modelPath;
+		audio = s->audioName;
+		fps = s->fps;
+		follow = s->follow;
+		followSmooth = s->followSmooth;
+		blinkOn = s->blinkOn;
+		breathOn = s->breathOn;
+		snapChanged = s->snapshotChanged;
+		snapJson = s->snapshotJson;
+		s->snapshotChanged = false;
+	}
+
+	if (path != s->loadedPath)
+		load_model(s, path);
+
+	apply_snapshot_result(s);
+
+	s->audioCheck -= seconds;
+	if (s->audioCheck <= 0) {
+		check_audio(s, audio);
+		s->audioCheck = 1.0f;
+	}
+
+	if (!s->model)
+		return;
+
+	if (snapChanged) {
+		s->model->SetSnapshot(vts_snapshot_from_json(snapJson.c_str()));
+		s->dirty = true;
+	}
+
+	// Pick up colour edits / saved toggles if VTS rewrites its settings file.
+	s->configCheck -= seconds;
+	if (s->configCheck <= 0) {
+		s->configCheck = 2.0f;
+		if (s->vtsConfigPath.empty())
+			s->vtsConfigPath = vts_find_config(s->model->ModelDir(), file_name(s->model->Model3Path()));
+		int64_t mt = file_mtime(s->vtsConfigPath);
+		if (mt != s->vtsConfigMtime) {
+			s->vtsConfigMtime = mt;
+			s->model->SetVtsConfig(vts_load_config(s->vtsConfigPath));
+			s->dirty = true;
+		}
+	}
+
+	// Nothing to do while the source isn't on screen.
+	if (!obs_source_showing(s->source))
+		return;
+
+	s->accum += seconds;
+	float step = 1.0f / (float)fps;
+	if (s->accum < step && !s->dirty)
+		return;
+	float dt = std::min(s->accum, 0.25f);
+	s->accum = s->accum >= step ? std::fmod(s->accum, step) : 0.0f;
+	s->time += dt;
+
+	L2DInputs in = make_inputs(s, dt, follow, followSmooth, blinkOn, breathOn);
+	s->model->Update(dt, in);
+	static const bool debugInputs = getenv("L2D_DEBUG_INPUTS") != nullptr;
+	if (debugInputs)
+		obs_log(LOG_INFO, "inputs t=%.2f mouth=%.2f vowel=[%.2f %.2f %.2f %.2f %.2f] blink=%.2f face=%.1f,%.1f eye=%.2f,%.2f",
+			s->time, in.mouthOpen, in.vowel[0], in.vowel[1], in.vowel[2], in.vowel[3], in.vowel[4], in.blink,
+			in.faceX, in.faceY, in.eyeX, in.eyeY);
+	s->dirty = true;
+}
+
+static void l2d_render(void *data, gs_effect_t *)
+{
+	L2DSource *s = (L2DSource *)data;
+	if (!s->model || !s->renderer)
+		return;
+	uint32_t cx = l2d_width(s), cy = l2d_height(s);
+	if (!cx || !cy)
+		return;
+
+	float maskQ;
+	{
+		std::lock_guard<std::mutex> g(s->settingsLock);
+		maskQ = s->maskQuality;
+	}
+	if (s->dirty || !s->renderer->Texture()) {
+		s->renderer->Render(*s->model, cx, cy, maskQ);
+		s->dirty = false;
+	}
+
+	gs_texture_t *tex = s->renderer->Texture();
+	if (!tex)
+		return;
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA); // our image is premultiplied
+	gs_effect_t *def = obs_get_base_effect(OBS_EFFECT_PREMULTIPLIED_ALPHA);
+	gs_eparam_t *img = gs_effect_get_param_by_name(def, "image");
+	gs_effect_set_texture(img, tex);
+	while (gs_effect_loop(def, "Draw"))
+		gs_draw_sprite(tex, 0, cx, cy);
+	gs_blend_state_pop();
+}
+
+// ---------------------------------------------------------------------------
+// properties (the settings window)
+
+static bool snapshot_clicked(obs_properties_t *, obs_property_t *, void *data)
+{
+	L2DSource *s = (L2DSource *)data;
+	if (s->working)
+		return false;
+	if (s->worker.joinable())
+		s->worker.join();
+	int port;
+	std::string token;
+	{
+		std::lock_guard<std::mutex> g(s->settingsLock);
+		port = s->vtsPort;
+		token = s->token;
+	}
+	set_vts_status(s, token.empty() ? "⏳ Connecting… click \"Allow\" in VTube Studio when it asks."
+					: "⏳ Copying from VTube Studio…");
+	s->working = true;
+	s->worker = std::thread([s, port, token]() {
+		VtsSnapshotResult r = vts_take_snapshot(port, token);
+		{
+			std::lock_guard<std::mutex> g(s->resultLock);
+			s->result = r;
+			s->resultReady = true;
+		}
+		s->working = false;
+	});
+	return true;
+}
+
+static bool clear_clicked(obs_properties_t *, obs_property_t *, void *data)
+{
+	L2DSource *s = (L2DSource *)data;
+	obs_data_t *settings = obs_source_get_settings(s->source);
+	obs_data_set_string(settings, S_SNAPSHOT, "");
+	obs_data_release(settings);
+	{
+		std::lock_guard<std::mutex> g(s->settingsLock);
+		s->snapshotJson.clear();
+		s->snapshotChanged = true;
+	}
+	set_vts_status(s, "Snapshot removed. Using only what VTS saved in the model's .vtube.json file.");
+	return true;
+}
+
+static bool add_audio_source(void *param, obs_source_t *src)
+{
+	obs_property_t *list = (obs_property_t *)param;
+	uint32_t flags = obs_source_get_output_flags(src);
+	if (flags & OBS_SOURCE_AUDIO) {
+		const char *name = obs_source_get_name(src);
+		if (name && *name)
+			obs_property_list_add_string(list, name, name);
+	}
+	return true;
+}
+
+static std::string describe_state(L2DSource *s)
+{
+	std::string out;
+	if (!s->loadError.empty())
+		return "⚠️ " + s->loadError;
+	if (!s->model)
+		return "Pick your model's .model3.json file (it's in VTube Studio's Live2DModels folder).";
+	const VtsConfig &cfg = s->model->Config();
+	out += cfg.loaded ? "Found VTube Studio settings for this model." : "No VTube Studio settings found next to this model.";
+	if (cfg.loaded && !cfg.colors.empty())
+		out += " Colour edits: " + std::to_string(cfg.colors.size()) + ".";
+	out += " Toggles on: " + std::to_string(s->model->ActiveExpressionCount()) + ".";
+	out += " Copied settings: " + std::to_string(s->model->FrozenParamCount()) + ".";
+	auto missing = s->model->MissingExpressions();
+	if (!missing.empty())
+		out += " Missing toggle files: " + std::to_string(missing.size()) + " (see OBS log).";
+	return out;
+}
+
+static obs_properties_t *l2d_properties(void *data)
+{
+	L2DSource *s = (L2DSource *)data;
+	obs_properties_t *props = obs_properties_create();
+
+	std::string dir;
+	{
+		std::lock_guard<std::mutex> g(s->settingsLock);
+		if (!s->modelPath.empty())
+			dir = dir_of(s->modelPath);
+	}
+	obs_properties_add_path(props, S_MODEL, T("Model"), OBS_PATH_FILE, "Live2D model (*.model3.json)",
+				dir.empty() ? nullptr : dir.c_str());
+
+	// VTube Studio
+	obs_properties_t *vts = obs_properties_create();
+	obs_property_t *info = obs_properties_add_text(vts, "vts_help", T("VtsHelp"), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(info, true);
+	obs_properties_add_button(vts, "vts_snapshot_btn", T("TakeSnapshot"), snapshot_clicked);
+	obs_properties_add_button(vts, "vts_clear_btn", T("ClearSnapshot"), clear_clicked);
+	std::string status;
+	{
+		std::lock_guard<std::mutex> g(s->statusLock);
+		status = s->vtsStatus;
+	}
+	std::string snapInfo;
+	{
+		std::lock_guard<std::mutex> g(s->settingsLock);
+		VtsSnapshot snap = vts_snapshot_from_json(s->snapshotJson.c_str());
+		snapInfo = snap.valid ? "Snapshot from " + snap.takenAt + " (" + snap.modelName + ")."
+				      : "No snapshot yet.";
+	}
+	std::string full = (status.empty() ? "" : status + "\n") + snapInfo + "\n" + describe_state(s);
+	obs_property_t *st = obs_properties_add_text(vts, "vts_status", full.c_str(), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(st, true);
+	obs_properties_add_int(vts, S_PORT, T("VtsPort"), 1, 65535, 1);
+	obs_properties_add_group(props, "grp_vts", T("GroupVts"), OBS_GROUP_NORMAL, vts);
+
+	// Mic
+	obs_properties_t *mic = obs_properties_create();
+	obs_property_t *list = obs_properties_add_list(mic, S_AUDIO, T("AudioSource"), OBS_COMBO_TYPE_LIST,
+						       OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(list, T("None"), "");
+	for (int ch = 1; ch < MAX_CHANNELS; ch++) {
+		obs_source_t *g = obs_get_output_source(ch);
+		if (g) {
+			add_audio_source(list, g);
+			obs_source_release(g);
+		}
+	}
+	obs_enum_sources(add_audio_source, list);
+	obs_properties_add_int_slider(mic, S_SENS, T("MicSensitivity"), 0, 40, 1);
+	obs_properties_add_int_slider(mic, S_GATE, T("MicGate"), -80, -20, 1);
+	obs_properties_add_bool(mic, S_VOWELS, T("Vowels"));
+	obs_properties_add_group(props, "grp_mic", T("GroupMic"), OBS_GROUP_NORMAL, mic);
+
+	// Movement
+	obs_properties_t *mv = obs_properties_create();
+	obs_properties_add_int_slider(mv, S_FOLLOW, T("FollowMouse"), 0, 100, 1);
+	obs_properties_add_int_slider(mv, S_FOLLOW_SMOOTH, T("FollowSmooth"), 0, 100, 1);
+	obs_properties_add_bool(mv, S_BLINK, T("AutoBlink"));
+	obs_properties_add_bool(mv, S_BREATH, T("AutoBreath"));
+	obs_properties_add_group(props, "grp_move", T("GroupMove"), OBS_GROUP_NORMAL, mv);
+
+	// Performance
+	obs_properties_t *pf = obs_properties_create();
+	obs_property_t *fps = obs_properties_add_list(pf, S_FPS, T("Fps"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	for (int f : {15, 24, 30, 60})
+		obs_property_list_add_int(fps, std::to_string(f).c_str(), f);
+	obs_properties_add_int(pf, S_HEIGHT, T("RenderHeight"), 256, 4096, 2);
+	obs_property_t *mq = obs_properties_add_list(pf, S_MASKQ, T("MaskQuality"), OBS_COMBO_TYPE_LIST,
+						     OBS_COMBO_FORMAT_FLOAT);
+	obs_property_list_add_float(mq, T("Low"), 0.25);
+	obs_property_list_add_float(mq, T("Medium"), 0.5);
+	obs_property_list_add_float(mq, T("High"), 1.0);
+	obs_properties_add_group(props, "grp_perf", T("GroupPerf"), OBS_GROUP_NORMAL, pf);
+
+	return props;
+}
+
+struct obs_source_info live2d_source_info = [] {
+	struct obs_source_info i = {};
+	i.id = "live2d_vt_source";
+	i.type = OBS_SOURCE_TYPE_INPUT;
+	i.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+	i.get_name = l2d_get_name;
+	i.create = l2d_create;
+	i.destroy = l2d_destroy;
+	i.update = l2d_update;
+	i.get_defaults = l2d_defaults;
+	i.get_properties = l2d_properties;
+	i.get_width = l2d_width;
+	i.get_height = l2d_height;
+	i.video_tick = l2d_tick;
+	i.video_render = l2d_render;
+	i.icon_type = OBS_ICON_TYPE_CUSTOM;
+	return i;
+}();

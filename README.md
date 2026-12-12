@@ -1,1 +1,87 @@
-# obs-live2d-lite
+# OBS Live2D VT
+
+A lightweight OBS plugin that shows your Live2D VTuber model as a normal OBS source. It's built for streaming from a handheld PC (like a Legion Go) while a game is running.
+
+- 🎤 **Mouth moves with your mic**, including A / I / U / E / O mouth shapes
+- 👀 **Automatic blinking and breathing**
+- 🖱️ **Head and eyes follow your mouse cursor**
+- 🎨 **Uses your VTube Studio setup**: toggles, outfit pieces and colour edits. You never edit anything inside OBS.
+- 🪶 **Light**: about 0.1–0.6 ms of CPU per update. It runs at 30 fps by default and does nothing while the source is hidden.
+- 🚫 No face tracking (on purpose)
+
+---
+
+## Install (Windows)
+
+1. Download the latest zip. You can get it from the **Releases** page on the right of this repo page, or from **Actions** → the newest green "Build" run → **Artifacts** at the bottom.
+2. Close OBS.
+3. Unzip it into `C:\ProgramData\obs-studio\plugins\`. Afterwards you should have
+   `C:\ProgramData\obs-studio\plugins\obs-live2d-vt\bin\64bit\obs-live2d-vt.dll`.
+   (`ProgramData` is hidden, so paste the path into File Explorer's address bar.)
+4. Open OBS.
+
+## Set it up
+
+1. In OBS, click **+** under Sources and choose **Live2D VTuber**.
+2. Under **Model**, pick your model's `.model3.json` file. It's in VTube Studio's model folder, usually:
+   `C:\Program Files (x86)\Steam\steamapps\common\VTube Studio\VTube Studio_Data\StreamingAssets\Live2DModels\<your model>\`
+   Use that same folder, not a copy, so the plugin can see the settings VTS saves there.
+3. Under **Microphone**, pick your mic (usually `Mic/Aux`).
+4. Move and resize the model like any other OBS source. Use crop (Alt + drag) to show only the upper body.
+
+## Bring your look over from VTube Studio
+
+You do all customising in **VTube Studio**, never in OBS.
+
+**Colour edits** (VTS → Model settings → Customize Model → multiply/screen colours) are read straight from the model folder. They update by themselves, even while OBS is open.
+
+**Toggles / outfit pieces / custom parts** need one button press:
+
+1. In VTS, open **Settings** and turn on **"Start API (allow plugins)"**. You only do this once.
+2. Load the same model in VTS and set it up exactly how you want it to look.
+3. In OBS, open the Live2D VTuber source's settings and click **"Copy my look from VTube Studio"**.
+4. The first time, VTS asks whether to allow "OBS Live2D VT" → click **Allow**.
+5. You'll see ✅ in the settings window. **You can close VTS now.** OBS remembers the look, even after a restart.
+
+Changed your look in VTS? Click the button again. **"Forget copied look"** undoes it.
+
+### How it works (and why it works with any customisable model)
+
+Every customisable model is built differently. Some use toggles, some use sliders, some use hotkeys that fire expressions. The plugin doesn't try to understand any of that. It **copies the end result** VTS shows: which expressions are switched on, and the value of every model setting. Anything that moves on its own is left out of the copy so it keeps moving (head angles, eyes, mouth, blinking, breathing, physics like hair sway, and VTS's idle animation). The plugin animates those itself.
+
+It also uses each model's **own VTS movement settings** (the "parameter" list in VTS). The mouth, eyes and head move the way you tuned them in VTS, including the ranges and smoothing.
+
+## Settings explained
+
+| Setting | What it does |
+|---|---|
+| Mic sensitivity | Raise it if your mouth barely opens. Lower it if it's always open. |
+| Ignore sounds quieter than | Raise it (e.g. −40) if keyboard or fan noise makes your mouth twitch. |
+| Vowel mouth shapes | Guesses A/I/U/E/O from your voice. Turn it off for a simple open/close mouth. |
+| Follow mouse cursor | How far the head and eyes turn toward your mouse. 0 = off. |
+| Follow smoothness | Higher = slower, floatier movement. |
+| Animation frame rate | 30 is plenty. Use 24 or 15 if your game needs every bit of power. |
+| Render height | How sharp the model is. Lower it (e.g. 720) to save GPU. |
+| Clipping mask quality | Low/Medium is fine for most models. Try High if eye or mouth edges look rough. |
+
+## Troubleshooting
+
+- **"VTube Studio isn't answering"**: VTS isn't open, or "Start API" is off in VTS settings. The port should be 8001 unless you changed it in VTS.
+- **"VTube Studio has a different model loaded"**: load the same model in VTS that you picked in OBS.
+- **Toggle files missing**: the OBS log (Help → Log Files) lists which `.exp3.json` files it couldn't find in the model folder.
+- **Nothing shows**: check you picked the `.model3.json` (not `.vtube.json` or `.moc3`).
+
+---
+
+## Live2D licence note
+
+This plugin uses Live2D's Cubism SDK. The Cubism Core is © Live2D Inc. under the Live2D Proprietary Software License, and the Cubism Framework is under the Live2D Open Software License. **None of Live2D's files are stored in this repo.** They're downloaded automatically during the build. This is fine for personal use. If you ever want to share or sell the plugin publicly, read Live2D's licence terms first: <https://www.live2d.com/en/sdk/license/>.
+
+The plugin's own code is GPL-2.0 (like OBS itself).
+
+## For developers
+
+- Plain CMake project based on the official OBS plugin template. Live2D Framework 5-r.5 and Core are fetched by `cmake/live2d.cmake`. To use your own copies, pass `-DCUBISM_FRAMEWORK_DIR` / `-DCUBISM_CORE_DIR`.
+- Drawing is done with OBS's own graphics API (`src/l2d-renderer.cpp` + `data/live2d.effect`), so it works on Direct3D 11 and OpenGL and doesn't fight OBS for GPU state.
+- `src/vts-config.cpp` reads `.vtube.json`. `src/vts-api.cpp` + `src/mini-ws.cpp` take the snapshot over VTS's local WebSocket API. `src/lipsync.cpp` does loudness and vowel detection (LPC formants).
+- GitHub Actions builds the Windows x64 zip on every push. Push a tag like `0.1.0` to attach it to a Release.
