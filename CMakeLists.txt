@@ -22,6 +22,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE cubism_framework)
 
 if(WIN32)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
 target_sources(
