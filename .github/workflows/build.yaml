@@ -62,10 +62,10 @@ jobs:
           Copy-Item $zip.FullName "_builds/obs-live2d-vt-windows-x64.zip"
           # Same files, laid out to unzip straight into C:\Program Files\obs-studio\
           Expand-Archive $zip.FullName -DestinationPath _pf_src -Force
-          New-Item -ItemType Directory -Force -Path _pf/obs-plugins/64bit, _pf/data/obs-plugins/obs-live2d-vt | Out-Null
-          Copy-Item _pf_src/obs-live2d-vt/bin/64bit/* _pf/obs-plugins/64bit/
-          Copy-Item _pf_src/obs-live2d-vt/data/* _pf/data/obs-plugins/obs-live2d-vt/ -Recurse
-          Compress-Archive -Path _pf/obs-plugins, _pf/data -DestinationPath "_builds/obs-live2d-vt-ProgramFiles.zip"
+          New-Item -ItemType Directory -Force -Path _pf/obs-studio/obs-plugins/64bit, _pf/obs-studio/data/obs-plugins/obs-live2d-vt | Out-Null
+          Copy-Item _pf_src/obs-live2d-vt/bin/64bit/* _pf/obs-studio/obs-plugins/64bit/
+          Copy-Item _pf_src/obs-live2d-vt/data/* _pf/obs-studio/data/obs-plugins/obs-live2d-vt/ -Recurse
+          Compress-Archive -Path _pf/obs-studio -DestinationPath "_builds/obs-live2d-vt-ProgramFiles.zip"
           Set-Location _builds
           git init -q -b builds
           git config user.name "github-actions"

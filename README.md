@@ -15,7 +15,7 @@ A lightweight OBS plugin that shows your Live2D VTuber model as a normal OBS sou
 
 1. Get **obs-live2d-vt-ProgramFiles.zip**. It's on the `builds` branch of this repo, or ask Claude to send it.
 2. Close OBS.
-3. Unzip it into `C:\Program Files\obs-studio\`. Windows will ask for admin permission, click **Continue**. The zip's `obs-plugins` and `data` folders merge into the ones already there. You should end up with:
+3. Open the zip. Inside is one `obs-studio` folder. Copy it, then paste it into `C:\Program Files\`. Windows merges it with your existing OBS folder (nothing of OBS's gets replaced). Click **Continue** if it asks for admin permission. You should end up with:
    - `C:\Program Files\obs-studio\obs-plugins\64bit\obs-live2d-vt.dll`
    - `C:\Program Files\obs-studio\data\obs-plugins\obs-live2d-vt\live2d.effect`
 4. Open OBS.
