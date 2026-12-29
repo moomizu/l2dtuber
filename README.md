@@ -7,7 +7,7 @@ A lightweight OBS plugin that shows your Live2D VTuber model as a normal OBS sou
 - 💤 **Idle animation**: plays the model's VTS idle animation after a while with no mouse movement and no talking, and glides smoothly in and out of it
 - 🖱️ **Head and eyes follow your mouse cursor**
 - 🎨 **Uses your VTube Studio setup**: toggles, outfit pieces and colour edits. You never edit anything inside OBS.
-- 🪶 **Light**: about 0.1–0.6 ms of CPU per update. It runs at 30 fps by default and does nothing while the source is hidden.
+- 🪶 **Light**: about 0.1–1 ms of CPU per update, idle animation included. It runs at 30 fps by default and stops animating and drawing while the source is hidden. It still listens to the mic, so the mouth is ready as soon as the source is shown.
 - 🚫 No face tracking (on purpose)
 
 ---
@@ -36,11 +36,11 @@ To uninstall, delete those two things (the `.dll`/`.pdb` files and the `obs-live
 
 You do all customising in **VTube Studio**, never in OBS.
 
-**Colour edits** (VTS → Model settings → Customize Model → multiply/screen colours) are read straight from the model folder. They update by themselves, even while OBS is open.
+**Colour edits** (VTS model settings tab → **Customize Model** → **Customize multiply/screen color for ArtMeshes**) are read straight from the model folder. They update by themselves, even while OBS is open. This covers colours saved with the model. Colours switched on with an "ArtMesh Color Preset" hotkey aren't picked up.
 
 **Toggles / outfit pieces / custom parts** need one button press:
 
-1. In VTS, open **Settings** and turn on **"Start API (allow plugins)"**. You only do this once.
+1. In VTS, open **Settings**, find the **VTube Studio Plugins** section and turn on **"Start API (allow plugins)"**. You only do this once.
 2. Load the same model in VTS and set it up exactly how you want it to look.
 3. In OBS, open the Live2D VTuber source's settings and click **"Copy my look from VTube Studio"**.
 4. The first time, VTS asks whether to allow "OBS Live2D VT" → click **Allow**.
@@ -58,23 +58,27 @@ It also uses each model's **own VTS movement settings** (the "parameter" list in
 
 | Setting | What it does |
 |---|---|
-| Mic sensitivity | Raise it if your mouth barely opens. Lower it if it's always open. |
-| Ignore sounds quieter than | Raise it (e.g. −40) if keyboard or fan noise makes your mouth twitch. |
-| Vowel mouth shapes | Guesses A/I/U/E/O from your voice. Turn it off for a simple open/close mouth. |
-| Follow mouse cursor | How far the head and eyes turn toward your mouse. 0 = off. |
-| Follow smoothness | Higher = slower, floatier movement. |
+| VTube Studio API port | Only change it if VTS shows a different port next to "Start API". |
+| Microphone | Which audio source moves the mouth. |
+| Mic sensitivity (dB boost) | Raise it if your mouth barely opens. Lower it if it's always open. |
+| Ignore sounds quieter than (dB) | Raise it (e.g. −40) if keyboard or fan noise makes your mouth twitch. |
+| Vowel mouth shapes (A I U E O) | Guesses A/I/U/E/O from your voice. Turn it off for a simple open/close mouth. |
+| Follow mouse cursor (%) | How far the head and eyes turn toward your mouse. 0 = off. |
+| Follow smoothness (%) | Higher = slower, floatier movement. |
 | Mirror eyes | Tick this if the eyes look the opposite way to the mouse (some models are rigged mirrored). |
 | Idle animation | Plays the idle animation set for the model in VTS (or the model's own "Idle" motion if VTS has none). |
 | Idle after (seconds) | How long with no mouse movement and no talking before the idle animation glides in. 0 = always idle. Moving the mouse or talking glides it back out. |
+| Automatic blinking | Random blinks every 2–6 seconds. |
+| Automatic breathing | Gentle breathing movement. |
 | Animation frame rate | 30 is plenty. Use 24 or 15 if your game needs every bit of power. |
-| Render height | How sharp the model is. Lower it (e.g. 720) to save GPU. |
+| Render height (pixels) | How sharp the model is. Lower it (e.g. 720) to save GPU. |
 | Clipping mask quality | Low/Medium is fine for most models. Try High if eye or mouth edges look rough. |
 
 ## Troubleshooting
 
 - **Extra arms / parts showing**: some models (like VTS's Hiyori) use their idle animation to hide spare parts. Those parts always follow the idle animation, even with the Idle animation setting off, so make sure the model has an idle animation set in VTS.
 
-- **"VTube Studio isn't answering"**: VTS isn't open, or "Start API" is off in VTS settings. The port should be 8001 unless you changed it in VTS.
+- **"VTube Studio isn't answering"**: VTS isn't open, or "Start API" is off in VTS settings. Also check the port: VTS shows the port it's actually using in brackets next to "Start API". It's usually 8001, but VTS moves to 8002 if 8001 is busy. Put the same number in **VTube Studio API port** in OBS.
 - **"VTube Studio has a different model loaded"**: load the same model in VTS that you picked in OBS.
 - **Toggle files missing**: the OBS log (Help → Log Files) lists which `.exp3.json` files it couldn't find in the model folder.
 - **Nothing shows**: check you picked the `.model3.json` (not `.vtube.json` or `.moc3`).
@@ -92,4 +96,5 @@ The plugin's own code is GPL-2.0 (like OBS itself).
 - Plain CMake project based on the official OBS plugin template. Live2D Framework 5-r.5 and Core are fetched by `cmake/live2d.cmake`. To use your own copies, pass `-DCUBISM_FRAMEWORK_DIR` / `-DCUBISM_CORE_DIR`.
 - Drawing is done with OBS's own graphics API (`src/l2d-renderer.cpp` + `data/live2d.effect`), so it works on Direct3D 11 and OpenGL and doesn't fight OBS for GPU state.
 - `src/vts-config.cpp` reads `.vtube.json`. `src/vts-api.cpp` + `src/mini-ws.cpp` take the snapshot over VTS's local WebSocket API. `src/lipsync.cpp` does loudness and vowel detection (LPC formants).
-- GitHub Actions builds the Windows x64 zip on every push. Push a tag like `0.1.0` to attach it to a Release.
+- GitHub Actions builds the Windows x64 zip on every push to `main` and saves the latest zips (OBS's own plugin-folder layout and the Program Files layout) on the `builds` branch. Push a tag like `0.1.0` to also attach it to a Release.
+- `tests/` has the headless test setup (real libobs + Mesa), a fake VTube Studio API server, and the vowel/CPU benchmarks.
