@@ -36,9 +36,7 @@ To uninstall, delete those two things (the `.dll`/`.pdb` files and the `obs-live
 
 Customise your model in VTube Studio as usual. The plugin picks it up like this:
 
-**Colour edits** (VTS model settings tab → **Customize Model** → **Customize multiply/screen color for ArtMeshes**) are read straight from the model folder. They update by themselves, even while OBS is open.
-
-Note: colours switched on with a colour preset hotkey ("ArtMesh Color Preset" in VTS) aren't picked up.
+**Colour edits** (VTS model settings tab → **Customize Model** → **Customize multiply/screen color for ArtMeshes**) are read straight from the model folder. They update by themselves, even while OBS is open. Colour preset hotkeys work too.
 
 **Toggles / outfit pieces / custom parts** need one button press:
 
