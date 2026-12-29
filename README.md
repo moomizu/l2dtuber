@@ -6,9 +6,9 @@ A lightweight OBS plugin that shows your Live2D VTuber model as a normal OBS sou
 - 👀 **Automatic blinking and breathing**
 - 💤 **Idle animation**: plays the model's VTS idle animation after a while with no mouse movement and no talking, and glides smoothly in and out of it
 - 🖱️ **Head and eyes follow your mouse cursor**
-- 🎨 **Uses your VTube Studio setup**: toggles, outfit pieces and colour edits. You never edit anything inside OBS.
+- 🎨 **Uses your VTube Studio setup**: toggles, outfit pieces and colour edits.
 - 🪶 **Light**: about 0.1–1 ms of CPU per update, idle animation included. It runs at 30 fps by default. While the source is hidden it does nothing at all: no mic listening, no animation and no drawing. Everything starts again the moment it's shown.
-- 🚫 No face tracking (on purpose)
+- 📷 No camera or face tracking needed
 
 ---
 
@@ -16,7 +16,7 @@ A lightweight OBS plugin that shows your Live2D VTuber model as a normal OBS sou
 
 1. Get **obs-live2d-vt-ProgramFiles.zip**. It's on the `builds` branch of this repo, or ask Claude to send it.
 2. Close OBS.
-3. Open the zip. Inside is one `obs-studio` folder. Copy it, then paste it into `C:\Program Files\`. Windows merges it with your existing OBS folder (nothing of OBS's gets replaced). Click **Continue** if it asks for admin permission. You should end up with:
+3. Open the zip. Inside is one `obs-studio` folder. Copy it, then paste it into `C:\Program Files\`. Windows merges it with your existing OBS folder. Click **Continue** if it asks for admin permission. You should end up with:
    - `C:\Program Files\obs-studio\obs-plugins\64bit\obs-live2d-vt.dll`
    - `C:\Program Files\obs-studio\data\obs-plugins\obs-live2d-vt\live2d.effect`
 4. Open OBS.
@@ -28,13 +28,13 @@ To uninstall, delete those two things (the `.dll`/`.pdb` files and the `obs-live
 1. In OBS, click **+** under Sources and choose **Live2D VTuber**.
 2. Under **Model**, pick your model's `.model3.json` file. It's in VTube Studio's model folder, usually:
    `C:\Program Files (x86)\Steam\steamapps\common\VTube Studio\VTube Studio_Data\StreamingAssets\Live2DModels\<your model>\`
-   Use that same folder, not a copy, so the plugin can see the settings VTS saves there.
+   Pick it from there so the plugin can read the settings VTS saves next to the model.
 3. Under **Microphone**, pick your mic (usually `Mic/Aux`).
 4. Move and resize the model like any other OBS source. Use crop (Alt + drag) to show only the upper body.
 
 ## Bring your look over from VTube Studio
 
-You do all customising in **VTube Studio**, never in OBS.
+Customise your model in VTube Studio as usual. The plugin picks it up like this:
 
 **Colour edits** (VTS model settings tab → **Customize Model** → **Customize multiply/screen color for ArtMeshes**) are read straight from the model folder. They update by themselves, even while OBS is open. This covers colours saved with the model. Colours switched on with an "ArtMesh Color Preset" hotkey aren't picked up.
 
@@ -50,7 +50,7 @@ Changed your look in VTS? Click the button again. **"Forget copied look"** undoe
 
 ### How it works (and why it works with any customisable model)
 
-Every customisable model is built differently. Some use toggles, some use sliders, some use hotkeys that fire expressions. The plugin doesn't try to understand any of that. It **copies the end result** VTS shows: which expressions are switched on, and the value of every model setting. Anything that moves on its own is left out of the copy so it keeps moving: head angles, eyes, mouth, blinking, breathing, physics like hair sway, and whatever the idle animation moves. The plugin animates those itself.
+Every customisable model is built differently. Some use toggles, some use sliders, some use hotkeys that fire expressions. The plugin **copies the end result** VTS shows: which expressions are switched on, and the value of every model setting. Anything that moves on its own is left out of the copy so it keeps moving: head angles, eyes, mouth, blinking, breathing, physics like hair sway, and whatever the idle animation moves. The plugin animates those itself.
 
 It also uses each model's **own VTS movement settings** (the "parameter" list in VTS). The mouth, eyes and head move the way you tuned them in VTS, including the ranges and smoothing.
 
