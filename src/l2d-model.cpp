@@ -159,7 +159,7 @@ float L2DModel::InputValue(int id, const L2DInputs &in) const
 	case IN_EYE_Y:
 		return in.eyeY;
 	case IN_EYE_OPEN:
-		return in.blink;
+		return eyeNeutral_ * in.blink;
 	case IN_MOUTH_OPEN:
 		return in.mouthOpen;
 	case IN_MOUTH_SMILE:
@@ -593,6 +593,49 @@ void L2DModel::BuildMappings()
 		mm.inputId = in;
 		mappings_.push_back(mm);
 	}
+	ComputeEyeNeutral();
+}
+
+// With face tracking, relaxed open eyes are well below 100% "eye open"; 100% means wide
+// eyes, and many models show a surprised/startled look there. So instead of feeding 1.0 we
+// find the highest eye-open input where:
+//  * the main eye params (blink group / ParamEyeL/ROpen) don't go past their normal value, and
+//  * anything else driven by eye openness (startled eyes, etc.) is still at its normal value.
+void L2DModel::ComputeEyeNeutral()
+{
+	eyeNeutral_ = 1.0f;
+	std::set<int> mainEye = blinkParams_;
+	for (const char *n : {"ParamEyeLOpen", "ParamEyeROpen", "PARAM_EYE_L_OPEN", "PARAM_EYE_R_OPEN"})
+		if (ParamIndex(n) >= 0)
+			mainEye.insert(ParamIndex(n));
+
+	for (const Mapping &mp : mappings_) {
+		if (mp.inputId != IN_EYE_OPEN)
+			continue;
+		const VtsMapping &m = mp.m;
+		float d = paramDefaults_[mp.param];
+		float span = m.outHi - m.outLo, ispan = m.inHi - m.inLo;
+		if (std::fabs(span) < 1e-6f || std::fabs(ispan) < 1e-6f)
+			continue;
+		float t = (d - m.outLo) / span; // where the param's normal value sits in the output range
+		if (mainEye.count(mp.param)) {
+			// Main eye: "normal open" is the param default (usually 1). Only limit if it sits
+			// inside the range (e.g. 0..1 -> 0..1.9 means 1.9 is wide-eyed).
+			if (t > 0.02f && t < 0.98f)
+				eyeNeutral_ = std::min(eyeNeutral_, m.inLo + t * ispan);
+		} else {
+			// Something else (startled eyes...). Stay where it's still at its normal value.
+			float bound;
+			if (t <= 0.02f) // normal value at the low end: anything up to the low input is fine
+				bound = ispan > 0 ? m.inLo : m.inHi;
+			else if (t >= 0.98f)
+				bound = ispan > 0 ? 1.0f : m.inLo;
+			else
+				bound = m.inLo + t * ispan;
+			eyeNeutral_ = std::min(eyeNeutral_, bound);
+		}
+	}
+	eyeNeutral_ = std::clamp(eyeNeutral_, 0.3f, 1.0f); // never leave the eyes half shut
 }
 
 void L2DModel::BuildFrozen()

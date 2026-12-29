@@ -54,6 +54,8 @@ Every customisable model is built differently. Some use toggles, some use slider
 
 It also uses each model's **own VTS movement settings** (the "parameter" list in VTS). The mouth, eyes and head move the way you tuned them in VTS, including the ranges and smoothing.
 
+There's no camera, so the plugin picks a sensible resting eye openness for each model. With face tracking, relaxed eyes are well below 100% "eye open", and many models use the top of that range for wide or startled eyes. So the plugin rests the eyes at the highest level where the model still looks normal, based on its VTS settings, and blinks from there.
+
 ## Settings explained
 
 | Setting | What it does |

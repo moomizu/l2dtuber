@@ -68,6 +68,7 @@ public:
 	// Info for the status line in OBS.
 	int ActiveExpressionCount() const { return (int)active_.size(); }
 	int FrozenParamCount() const { return (int)frozen_.size(); }
+	float EyeNeutral() const { return eyeNeutral_; }
 	std::vector<std::string> MissingExpressions() const { return missingExpr_; }
 
 	int ParamIndex(const std::string &id) const;
@@ -94,6 +95,7 @@ private:
 	void Release();
 	void BuildMappings();
 	void BuildFrozen();
+	void ComputeEyeNeutral();
 	void BuildActiveExpressions();
 	bool LoadExpression(const std::string &file, Expression &out);
 	std::string FindExpressionFile(const std::string &file);
@@ -131,6 +133,7 @@ private:
 	VtsConfig cfg_;
 	VtsSnapshot snap_;
 	std::vector<Mapping> mappings_;
+	float eyeNeutral_ = 1.0f; // eye-open input that gives the model's normal open eyes
 	std::vector<std::pair<int, float>> frozen_;
 	std::vector<Expression> active_;
 	std::vector<std::string> missingExpr_;
