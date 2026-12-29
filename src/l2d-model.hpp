@@ -13,6 +13,8 @@ class CubismMoc;
 class CubismModel;
 class CubismPhysics;
 class CubismPose;
+class CubismMotion;
+class CubismMotionManager;
 }}}
 
 bool l2d_framework_startup();
@@ -30,6 +32,7 @@ struct L2DInputs {
 	float vowel[5] = {0, 0, 0, 0, 0};      // A I U E O, 0..1 (already scaled by loudness)
 	float volume = 0;                      // mic loudness 0..1
 	float mouseX = 0, mouseY = 0;          // cursor, -1..1 (right / up = +)
+	float idleWeight = 0;                  // 0 = no idle animation, 1 = fully playing it
 };
 
 class L2DModel {
@@ -68,6 +71,7 @@ public:
 	std::vector<std::string> MissingExpressions() const { return missingExpr_; }
 
 	int ParamIndex(const std::string &id) const;
+	bool HasIdleAnimation() const { return idleMotion_ != nullptr; }
 
 private:
 	struct Mapping {
@@ -94,6 +98,10 @@ private:
 	bool LoadExpression(const std::string &file, Expression &out);
 	std::string FindExpressionFile(const std::string &file);
 	float InputValue(int inputId, const L2DInputs &in) const;
+	std::string FindIdleAnimation() const;
+	void LoadIdleAnimation();
+	void ReleaseIdle();
+	void RestartIdle();
 
 	std::string path_, dir_;
 	std::vector<unsigned char> mocBytes_;
@@ -109,6 +117,16 @@ private:
 	std::vector<std::pair<std::string, std::string>> exprList_; // model3 expressions (name, file)
 	std::vector<std::string> exprFiles_;                        // all exp3 files in the folder
 	std::vector<int> vowelParams_;                              // A I U E O direct params (-1 if none)
+	std::string idleFallback_;                                  // model3.json "Idle" motion, if any
+
+	// idle animation
+	Live2D::Cubism::Framework::CubismMotion *idleMotion_ = nullptr;
+	Live2D::Cubism::Framework::CubismMotionManager *motionMgr_ = nullptr;
+	std::string idleLoadedPath_;
+	std::vector<int> idleParamList_;
+	std::vector<float> idleBase_;
+	std::vector<std::pair<int, int>> idlePartCurves_; // (motion's visibility value, part) for models without a pose file
+	bool idleAtStart_ = true;
 
 	VtsConfig cfg_;
 	VtsSnapshot snap_;

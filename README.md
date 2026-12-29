@@ -4,6 +4,7 @@ A lightweight OBS plugin that shows your Live2D VTuber model as a normal OBS sou
 
 - 🎤 **Mouth moves with your mic**, including A / I / U / E / O mouth shapes
 - 👀 **Automatic blinking and breathing**
+- 💤 **Idle animation**: plays the model's VTS idle animation after a while with no mouse movement and no talking, and glides smoothly in and out of it
 - 🖱️ **Head and eyes follow your mouse cursor**
 - 🎨 **Uses your VTube Studio setup**: toggles, outfit pieces and colour edits. You never edit anything inside OBS.
 - 🪶 **Light**: about 0.1–0.6 ms of CPU per update. It runs at 30 fps by default and does nothing while the source is hidden.
@@ -49,7 +50,7 @@ Changed your look in VTS? Click the button again. **"Forget copied look"** undoe
 
 ### How it works (and why it works with any customisable model)
 
-Every customisable model is built differently. Some use toggles, some use sliders, some use hotkeys that fire expressions. The plugin doesn't try to understand any of that. It **copies the end result** VTS shows: which expressions are switched on, and the value of every model setting. Anything that moves on its own is left out of the copy so it keeps moving (head angles, eyes, mouth, blinking, breathing, physics like hair sway, and VTS's idle animation). The plugin animates those itself.
+Every customisable model is built differently. Some use toggles, some use sliders, some use hotkeys that fire expressions. The plugin doesn't try to understand any of that. It **copies the end result** VTS shows: which expressions are switched on, and the value of every model setting. Anything that moves on its own is left out of the copy so it keeps moving: head angles, eyes, mouth, blinking, breathing, physics like hair sway, and whatever the idle animation moves. The plugin animates those itself.
 
 It also uses each model's **own VTS movement settings** (the "parameter" list in VTS). The mouth, eyes and head move the way you tuned them in VTS, including the ranges and smoothing.
 
@@ -62,12 +63,16 @@ It also uses each model's **own VTS movement settings** (the "parameter" list in
 | Vowel mouth shapes | Guesses A/I/U/E/O from your voice. Turn it off for a simple open/close mouth. |
 | Follow mouse cursor | How far the head and eyes turn toward your mouse. 0 = off. |
 | Follow smoothness | Higher = slower, floatier movement. |
-| Mirror eye direction | Tick this if the eyes look the opposite way to the mouse (some models are rigged mirrored). |
+| Mirror eyes | Tick this if the eyes look the opposite way to the mouse (some models are rigged mirrored). |
+| Idle animation | Plays the idle animation set for the model in VTS (or the model's own "Idle" motion if VTS has none). |
+| Idle after (seconds) | How long with no mouse movement and no talking before the idle animation glides in. 0 = always idle. Moving the mouse or talking glides it back out. |
 | Animation frame rate | 30 is plenty. Use 24 or 15 if your game needs every bit of power. |
 | Render height | How sharp the model is. Lower it (e.g. 720) to save GPU. |
 | Clipping mask quality | Low/Medium is fine for most models. Try High if eye or mouth edges look rough. |
 
 ## Troubleshooting
+
+- **Extra arms / parts showing**: some models (like VTS's Hiyori) use their idle animation to hide spare parts. Those parts always follow the idle animation, even with the Idle animation setting off, so make sure the model has an idle animation set in VTS.
 
 - **"VTube Studio isn't answering"**: VTS isn't open, or "Start API" is off in VTS settings. The port should be 8001 unless you changed it in VTS.
 - **"VTube Studio has a different model loaded"**: load the same model in VTS that you picked in OBS.

@@ -10,6 +10,8 @@
 #include <Model/CubismModel.hpp>
 #include <Physics/CubismPhysics.hpp>
 #include <Effect/CubismPose.hpp>
+#include <Motion/CubismMotion.hpp>
+#include <Motion/CubismMotionManager.hpp>
 
 #include <obs-module.h>
 #include <util/bmem.h>
@@ -210,6 +212,7 @@ L2DModel::~L2DModel()
 
 void L2DModel::Release()
 {
+	ReleaseIdle();
 	if (pose_)
 		CubismPose::Delete(pose_);
 	if (physics_)
@@ -351,6 +354,17 @@ bool L2DModel::Load(const std::string &model3Path, std::string &error)
 	exprFiles_.clear();
 	find_files(dir_, ".exp3.json", exprFiles_);
 
+	// The model's own "Idle" motion, used when VTS hasn't set an idle animation.
+	idleFallback_.clear();
+	for (int g = 0; g < setting.GetMotionGroupCount() && idleFallback_.empty(); g++) {
+		const char *group = setting.GetMotionGroupName(g);
+		if (group && to_lower(group) == "idle" && setting.GetMotionCount(group) > 0) {
+			const char *f = setting.GetMotionFileName(group, 0);
+			if (f && *f)
+				idleFallback_ = join_path(dir_, f);
+		}
+	}
+
 	vowelParams_.assign(5, -1);
 	for (int v = 0; v < 5; v++)
 		for (const char *name : k_vowelNames[v])
@@ -365,11 +379,114 @@ bool L2DModel::Load(const std::string &model3Path, std::string &error)
 	}
 	model_->Update();
 
+	LoadIdleAnimation();
 	BuildMappings();
 	BuildActiveExpressions();
 	BuildFrozen();
 	time_ = 0;
 	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Idle animation
+
+std::string L2DModel::FindIdleAnimation() const
+{
+	if (!cfg_.idleAnim.empty()) {
+		std::string p = join_path(dir_, cfg_.idleAnim);
+		if (file_mtime(p) != 0)
+			return p;
+		std::vector<std::string> motions; // VTS sometimes stores just the file name
+		find_files(dir_, ".motion3.json", motions);
+		for (const auto &f : motions)
+			if (same_name_nocase(f, cfg_.idleAnim))
+				return f;
+	}
+	return idleFallback_;
+}
+
+void L2DModel::ReleaseIdle()
+{
+	if (motionMgr_) {
+		motionMgr_->StopAllMotions();
+		delete motionMgr_;
+	}
+	if (idleMotion_)
+		ACubismMotion::Delete(idleMotion_);
+	motionMgr_ = nullptr;
+	idleMotion_ = nullptr;
+	idleLoadedPath_.clear();
+	idleParamList_.clear();
+	idlePartCurves_.clear();
+	idleAnimParams_.clear();
+}
+
+void L2DModel::RestartIdle()
+{
+	if (!motionMgr_ || !idleMotion_)
+		return;
+	motionMgr_->StopAllMotions();
+	motionMgr_->StartMotionPriority(idleMotion_, false, 1);
+}
+
+void L2DModel::LoadIdleAnimation()
+{
+	std::string path = FindIdleAnimation();
+	if (path == idleLoadedPath_ && (idleMotion_ || path.empty()))
+		return;
+	ReleaseIdle();
+	if (path.empty() || !model_)
+		return;
+
+	std::vector<unsigned char> bytes;
+	if (!read_file_bytes(path, bytes))
+		return;
+	idleMotion_ = CubismMotion::Create(bytes.data(), (csmSizeInt)bytes.size());
+	if (!idleMotion_)
+		return;
+	// We do the fading ourselves (smooth glide in/out), so the motion itself plays at full strength.
+	idleMotion_->SetLoop(true);
+	idleMotion_->SetLoopFadeIn(false);
+	idleMotion_->SetFadeInTime(0.0f);
+	idleMotion_->SetFadeOutTime(0.0f);
+	motionMgr_ = new CubismMotionManager();
+	// Some motions contain event markers; Live2D crashes if nobody listens for them.
+	motionMgr_->SetEventCallback([](const CubismMotionQueueManager *, const csmString &, void *) {}, nullptr);
+	idleLoadedPath_ = path;
+
+	if (obs_data_t *mj = load_json_file(path)) {
+		obs_data_array_t *curves = obs_data_get_array(mj, "Curves");
+		size_t n = curves ? obs_data_array_count(curves) : 0;
+		for (size_t i = 0; i < n; i++) {
+			obs_data_t *c = obs_data_array_item(curves, i);
+			const char *target = obs_data_get_string(c, "Target");
+			const char *id = obs_data_get_string(c, "Id");
+			if (strcmp(target, "Parameter") == 0) {
+				int p = ParamIndex(id);
+				if (p >= 0 && !idleAnimParams_.count(p)) {
+					idleAnimParams_.insert(p);
+					idleParamList_.push_back(p);
+				}
+			} else if (strcmp(target, "PartOpacity") == 0 && id && *id) {
+				// Live2D writes these to a hidden value named after the part; normally the
+				// model's pose file turns that into visibility. Without one, we do it.
+				for (int part = 0; part < model_->GetPartCount(); part++) {
+					if (strcmp(model_->GetPartId(part)->GetString().GetRawString(), id) == 0) {
+						int hidden = model_->GetParameterIndex(CubismFramework::GetIdManager()->GetId(id));
+						idlePartCurves_.push_back({hidden, part});
+						break;
+					}
+				}
+			}
+			obs_data_release(c);
+		}
+		obs_data_array_release(curves);
+		obs_data_release(mj);
+	}
+	idleBase_.assign(idleParamList_.size(), 0.0f);
+	idleAtStart_ = false;
+	RestartIdle();
+	idleAtStart_ = true;
 }
 
 void L2DModel::SetVtsConfig(const VtsConfig &cfg)
@@ -378,33 +495,8 @@ void L2DModel::SetVtsConfig(const VtsConfig &cfg)
 	if (!model_)
 		return;
 
-	// Params VTS's idle animation moves: excluded from snapshots for the same reason.
-	idleAnimParams_.clear();
-	if (!cfg_.idleAnim.empty()) {
-		std::string animPath = join_path(dir_, cfg_.idleAnim);
-		if (file_mtime(animPath) == 0) { // VTS sometimes stores just the file name
-			std::vector<std::string> motions;
-			find_files(dir_, ".motion3.json", motions);
-			for (const auto &f : motions)
-				if (same_name_nocase(f, cfg_.idleAnim))
-					animPath = f;
-		}
-		if (obs_data_t *mj = load_json_file(animPath)) {
-			obs_data_array_t *curves = obs_data_get_array(mj, "Curves");
-			size_t n = curves ? obs_data_array_count(curves) : 0;
-			for (size_t i = 0; i < n; i++) {
-				obs_data_t *c = obs_data_array_item(curves, i);
-				if (strcmp(obs_data_get_string(c, "Target"), "Parameter") == 0) {
-					int p = ParamIndex(obs_data_get_string(c, "Id"));
-					if (p >= 0)
-						idleAnimParams_.insert(p);
-				}
-				obs_data_release(c);
-			}
-			obs_data_array_release(curves);
-			obs_data_release(mj);
-		}
-	}
+	// Idle animation (VTS's, or the model's own). Its params are also kept out of snapshots.
+	LoadIdleAnimation();
 
 	// Colour edits per drawable
 	colorList_.clear();
@@ -654,6 +746,32 @@ void L2DModel::Update(float dt, const L2DInputs &in)
 			mp.hasValue = true;
 		}
 		model_->SetParameterValue(mp.param, mp.value);
+	}
+
+	// 2b) Idle animation, faded in/out by in.idleWeight. Parts it shows/hides (e.g. a model's
+	// spare arms) always follow the animation's first frame while idle is off.
+	if (motionMgr_ && idleMotion_) {
+		for (size_t i = 0; i < idleParamList_.size(); i++)
+			idleBase_[i] = model_->GetParameterValue(idleParamList_[i]);
+		float w = std::clamp(in.idleWeight, 0.0f, 1.0f);
+		if (w <= 0.0f) {
+			if (!idleAtStart_) {
+				RestartIdle(); // next time it begins from the start
+				idleAtStart_ = true;
+			}
+			motionMgr_->UpdateMotion(model_, 0.0f);
+		} else {
+			idleAtStart_ = false;
+			motionMgr_->UpdateMotion(model_, dt);
+		}
+		for (size_t i = 0; i < idleParamList_.size(); i++) {
+			int p = idleParamList_[i];
+			float anim = model_->GetParameterValue(p);
+			model_->SetParameterValue(p, idleBase_[i] + (anim - idleBase_[i]) * w);
+		}
+		if (!pose_)
+			for (const auto &pc : idlePartCurves_)
+				model_->SetPartOpacity(pc.second, std::clamp(model_->GetParameterValue(pc.first), 0.0f, 1.0f));
 	}
 
 	// 3) Vowel parameters, if the model has them and VTS doesn't already drive them

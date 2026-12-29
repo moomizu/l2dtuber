@@ -30,6 +30,10 @@ static const int DEFAULT_MIC_SENS = 12;         // dB boost before the mouth rea
 static const int DEFAULT_MIC_GATE = -50;        // dBFS, quieter than this = mouth closed
 static const int DEFAULT_VTS_PORT = 8001;
 static const float MAX_HEAD_ANGLE = 30.0f;      // degrees at full follow
+static const int DEFAULT_IDLE_DELAY = 10;       // seconds without mouse/voice before idle starts
+static const float IDLE_FADE_IN = 1.5f;         // seconds to glide into the idle animation
+static const float IDLE_FADE_OUT = 0.6f;        // seconds to glide back out
+static const float IDLE_VOICE_LEVEL = 0.08f;    // mic level that counts as talking
 // =========================================================================
 
 #define S_MODEL "model_path"
@@ -43,6 +47,8 @@ static const float MAX_HEAD_ANGLE = 30.0f;      // degrees at full follow
 #define S_FOLLOW "follow_mouse"
 #define S_FOLLOW_SMOOTH "follow_smooth"
 #define S_MIRROR_EYES "mirror_eyes"
+#define S_IDLE "idle_anim"
+#define S_IDLE_DELAY "idle_delay"
 #define S_BLINK "auto_blink"
 #define S_BREATH "auto_breath"
 #define S_FPS "fps"
@@ -65,6 +71,8 @@ struct L2DSource {
 	float followSmooth = DEFAULT_FOLLOW_SMOOTH / 100.0f;
 	bool blinkOn = true, breathOn = true;
 	bool mirrorEyes = false;
+	bool idleOn = true;
+	int idleDelay = DEFAULT_IDLE_DELAY;
 	int vtsPort = DEFAULT_VTS_PORT;
 	std::string token;
 	std::string snapshotJson;
@@ -86,6 +94,8 @@ struct L2DSource {
 	float time = 0;
 	float lookX = 0, lookY = 0;
 	float blinkTimer = 3, blinkPhase = -1;
+	float idleTimer = 0, idleProgress = 0;
+	float lastMouseX = 0, lastMouseY = 0;
 	std::mt19937 rng{std::random_device{}()};
 
 	// audio
@@ -266,6 +276,8 @@ static void l2d_update(void *data, obs_data_t *settings)
 	s->follow = (float)obs_data_get_int(settings, S_FOLLOW) / 100.0f;
 	s->followSmooth = (float)obs_data_get_int(settings, S_FOLLOW_SMOOTH) / 100.0f;
 	s->mirrorEyes = obs_data_get_bool(settings, S_MIRROR_EYES);
+	s->idleOn = obs_data_get_bool(settings, S_IDLE);
+	s->idleDelay = (int)obs_data_get_int(settings, S_IDLE_DELAY);
 	s->blinkOn = obs_data_get_bool(settings, S_BLINK);
 	s->breathOn = obs_data_get_bool(settings, S_BREATH);
 	s->vtsPort = (int)obs_data_get_int(settings, S_PORT);
@@ -312,6 +324,8 @@ static void l2d_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, S_FOLLOW, DEFAULT_FOLLOW);
 	obs_data_set_default_int(settings, S_FOLLOW_SMOOTH, DEFAULT_FOLLOW_SMOOTH);
 	obs_data_set_default_bool(settings, S_MIRROR_EYES, false);
+	obs_data_set_default_bool(settings, S_IDLE, true);
+	obs_data_set_default_int(settings, S_IDLE_DELAY, DEFAULT_IDLE_DELAY);
 	obs_data_set_default_bool(settings, S_BLINK, true);
 	obs_data_set_default_bool(settings, S_BREATH, true);
 	obs_data_set_default_int(settings, S_FPS, DEFAULT_FPS);
@@ -336,16 +350,21 @@ static uint32_t l2d_height(void *data)
 
 // Fake "face tracking" from mouse + timers + mic.
 static L2DInputs make_inputs(L2DSource *s, float dt, float follow, float followSmooth, bool mirrorEyes, bool blinkOn,
-			     bool breathOn)
+			     bool breathOn, bool idleOn, int idleDelay)
 {
 	L2DInputs in;
 
+	float rawX = 0, rawY = 0;
+	bool haveMouse = cursor_get_normalized(&rawX, &rawY);
+	bool mouseMoved = haveMouse && (std::fabs(rawX - s->lastMouseX) > 0.002f || std::fabs(rawY - s->lastMouseY) > 0.002f);
+	if (haveMouse) {
+		s->lastMouseX = rawX;
+		s->lastMouseY = rawY;
+	}
 	float mx = 0, my = 0;
-	if (follow > 0 && cursor_get_normalized(&mx, &my)) {
-		mx = std::clamp(mx, -1.0f, 1.0f);
-		my = std::clamp(my, -1.0f, 1.0f);
-	} else {
-		mx = my = 0;
+	if (follow > 0 && haveMouse) {
+		mx = std::clamp(rawX, -1.0f, 1.0f);
+		my = std::clamp(rawY, -1.0f, 1.0f);
 	}
 	float tau = 0.03f + followSmooth * 0.5f; // seconds
 	float a = 1.0f - std::exp(-dt / tau);
@@ -407,6 +426,20 @@ static L2DInputs make_inputs(L2DSource *s, float dt, float follow, float followS
 	in.mouthSmile = 0.5f + sm * lr.volume;
 	in.mouthFunnel = fu * lr.volume;
 	in.mouthPucker = pu * lr.volume;
+
+	// Idle animation: starts after idleDelay seconds with no mouse movement and no talking,
+	// glides in and out smoothly.
+	if (mouseMoved || lr.volume > IDLE_VOICE_LEVEL)
+		s->idleTimer = 0;
+	else
+		s->idleTimer += dt;
+	bool idle = idleOn && s->idleTimer >= (float)idleDelay;
+	if (idle)
+		s->idleProgress = std::min(1.0f, s->idleProgress + dt / IDLE_FADE_IN);
+	else
+		s->idleProgress = std::max(0.0f, s->idleProgress - dt / IDLE_FADE_OUT);
+	float t = s->idleProgress;
+	in.idleWeight = t * t * (3.0f - 2.0f * t); // ease in/out
 	return in;
 }
 
@@ -459,7 +492,8 @@ static void l2d_tick(void *data, float seconds)
 	std::string path, audio;
 	int fps;
 	float follow, followSmooth;
-	bool mirrorEyes, blinkOn, breathOn, snapChanged;
+	bool mirrorEyes, blinkOn, breathOn, idleOn, snapChanged;
+	int idleDelay;
 	std::string snapJson;
 	{
 		std::lock_guard<std::mutex> g(s->settingsLock);
@@ -469,6 +503,8 @@ static void l2d_tick(void *data, float seconds)
 		follow = s->follow;
 		followSmooth = s->followSmooth;
 		mirrorEyes = s->mirrorEyes;
+		idleOn = s->idleOn;
+		idleDelay = s->idleDelay;
 		blinkOn = s->blinkOn;
 		breathOn = s->breathOn;
 		snapChanged = s->snapshotChanged;
@@ -521,13 +557,15 @@ static void l2d_tick(void *data, float seconds)
 	s->accum = s->accum >= step ? std::fmod(s->accum, step) : 0.0f;
 	s->time += dt;
 
-	L2DInputs in = make_inputs(s, dt, follow, followSmooth, mirrorEyes, blinkOn, breathOn);
+	L2DInputs in = make_inputs(s, dt, follow, followSmooth, mirrorEyes, blinkOn, breathOn, idleOn, idleDelay);
 	s->model->Update(dt, in);
 	static const bool debugInputs = getenv("L2D_DEBUG_INPUTS") != nullptr;
 	if (debugInputs)
 		obs_log(LOG_INFO, "inputs t=%.2f mouth=%.2f vowel=[%.2f %.2f %.2f %.2f %.2f] blink=%.2f face=%.1f,%.1f eye=%.2f,%.2f",
 			s->time, in.mouthOpen, in.vowel[0], in.vowel[1], in.vowel[2], in.vowel[3], in.vowel[4], in.blink,
 			in.faceX, in.faceY, in.eyeX, in.eyeY);
+	if (debugInputs)
+		obs_log(LOG_INFO, "idle weight=%.2f timer=%.1f", in.idleWeight, s->idleTimer);
 	s->dirty = true;
 }
 
@@ -701,6 +739,8 @@ static obs_properties_t *l2d_properties(void *data)
 	obs_properties_add_int_slider(mv, S_FOLLOW, T("FollowMouse"), 0, 100, 1);
 	obs_properties_add_int_slider(mv, S_FOLLOW_SMOOTH, T("FollowSmooth"), 0, 100, 1);
 	obs_properties_add_bool(mv, S_MIRROR_EYES, T("MirrorEyes"));
+	obs_properties_add_bool(mv, S_IDLE, T("IdleAnim"));
+	obs_properties_add_int_slider(mv, S_IDLE_DELAY, T("IdleDelay"), 0, 120, 1);
 	obs_properties_add_bool(mv, S_BLINK, T("AutoBlink"));
 	obs_properties_add_bool(mv, S_BREATH, T("AutoBreath"));
 	obs_properties_add_group(props, "grp_move", T("GroupMove"), OBS_GROUP_NORMAL, mv);
