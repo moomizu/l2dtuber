@@ -154,6 +154,8 @@ static void detach_audio(L2DSource *s)
 		obs_weak_source_release(s->audioWeak);
 		s->audioWeak = nullptr;
 	}
+	if (!s->attachedAudio.empty())
+		obs_log(LOG_INFO, "Stopped listening to '%s'", s->attachedAudio.c_str());
 	s->attachedAudio.clear();
 	s->lip.Reset();
 }
@@ -177,6 +179,7 @@ static void check_audio(L2DSource *s, const std::string &want)
 	obs_source_add_audio_capture_callback(a, audio_cb, s);
 	s->audioWeak = obs_source_get_weak_source(a);
 	s->attachedAudio = want;
+	obs_log(LOG_INFO, "Listening to '%s' for lip sync", want.c_str());
 	obs_source_release(a);
 }
 
@@ -517,6 +520,20 @@ static void l2d_tick(void *data, float seconds)
 
 	apply_snapshot_result(s);
 
+	if (s->model && snapChanged) {
+		s->model->SetSnapshot(vts_snapshot_from_json(snapJson.c_str()));
+		s->dirty = true;
+	}
+
+	// While the source isn't on screen: no mic, no file checks, no animation, no drawing.
+	if (!obs_source_showing(s->source)) {
+		if (s->audioWeak)
+			detach_audio(s);
+		s->audioCheck = 0;  // re-attach the mic straight away when shown again
+		s->configCheck = 0; // and re-check VTS's settings file
+		return;
+	}
+
 	s->audioCheck -= seconds;
 	if (s->audioCheck <= 0) {
 		check_audio(s, audio);
@@ -525,11 +542,6 @@ static void l2d_tick(void *data, float seconds)
 
 	if (!s->model)
 		return;
-
-	if (snapChanged) {
-		s->model->SetSnapshot(vts_snapshot_from_json(snapJson.c_str()));
-		s->dirty = true;
-	}
 
 	// Pick up colour edits / saved toggles if VTS rewrites its settings file.
 	s->configCheck -= seconds;
@@ -544,10 +556,6 @@ static void l2d_tick(void *data, float seconds)
 			s->dirty = true;
 		}
 	}
-
-	// Nothing to do while the source isn't on screen.
-	if (!obs_source_showing(s->source))
-		return;
 
 	s->accum += seconds;
 	float step = 1.0f / (float)fps;

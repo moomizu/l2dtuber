@@ -7,7 +7,7 @@ A lightweight OBS plugin that shows your Live2D VTuber model as a normal OBS sou
 - 💤 **Idle animation**: plays the model's VTS idle animation after a while with no mouse movement and no talking, and glides smoothly in and out of it
 - 🖱️ **Head and eyes follow your mouse cursor**
 - 🎨 **Uses your VTube Studio setup**: toggles, outfit pieces and colour edits. You never edit anything inside OBS.
-- 🪶 **Light**: about 0.1–1 ms of CPU per update, idle animation included. It runs at 30 fps by default and stops animating and drawing while the source is hidden. It still listens to the mic, so the mouth is ready as soon as the source is shown.
+- 🪶 **Light**: about 0.1–1 ms of CPU per update, idle animation included. It runs at 30 fps by default. While the source is hidden it does nothing at all: no mic listening, no animation and no drawing. Everything starts again the moment it's shown.
 - 🚫 No face tracking (on purpose)
 
 ---

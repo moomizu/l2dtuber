@@ -87,6 +87,9 @@ int main(int argc, char **argv) {
       fprintf(stderr, "clicking snapshot (frame %d) -> %d\n", (int)frameNo, btn ? (int)obs_property_button_clicked(btn, src) : -1);
       obs_properties_destroy(props); clicked = true;
     }
+    static bool hid = false, shown = false;
+    if (getenv("HIDE_AT") && !hid && frameNo >= atoi(getenv("HIDE_AT"))) { obs_sceneitem_set_visible(item, false); hid = true; fprintf(stderr, "== hidden at frame %d\n", (int)frameNo); }
+    if (getenv("SHOW_AT") && !shown && frameNo >= atoi(getenv("SHOW_AT"))) { obs_sceneitem_set_visible(item, true); shown = true; fprintf(stderr, "== shown at frame %d\n", (int)frameNo); }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   if (getenv("DUMP_STATUS")) { obs_properties_t *props = obs_source_properties(src); obs_property_t *st = obs_properties_get(props, "vts_status");
