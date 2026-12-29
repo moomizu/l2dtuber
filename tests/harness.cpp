@@ -59,6 +59,15 @@ int main(int argc, char **argv) {
 
   // scene: source fit into canvas
   obs_scene_t *scene = obs_scene_create("scene");
+  obs_source_t *bg = nullptr;
+  if (getenv("BG_COLOR")) { // solid colour behind the model, composited by OBS itself
+    obs_module_t *im = nullptr;
+    if (obs_open_module(&im, "/usr/lib/x86_64-linux-gnu/obs-plugins/image-source.so", "/usr/share/obs/obs-plugins/image-source") == MODULE_SUCCESS) obs_init_module(im);
+    obs_data_t *bs = obs_data_create(); obs_data_set_int(bs, "color", strtoll(getenv("BG_COLOR"), nullptr, 16));
+    obs_data_set_int(bs, "width", W); obs_data_set_int(bs, "height", H);
+    bg = obs_source_create("color_source_v3", "bg", bs, nullptr); obs_data_release(bs);
+    obs_scene_add(scene, bg);
+  }
   obs_sceneitem_t *item = obs_scene_add(scene, src);
   obs_set_output_source(0, obs_scene_get_source(scene));
   // wait until the model has a size, then fit
@@ -88,7 +97,7 @@ int main(int argc, char **argv) {
   if (getenv("DUMP_SETTINGS")) fprintf(stdout, "%s\n", obs_data_get_json(after));
   obs_data_release(after);
   obs_set_output_source(0, nullptr); obs_set_output_source(1, nullptr);
-  obs_scene_release(scene); obs_source_release(src); if (mic) obs_source_release(mic);
+  obs_scene_release(scene); obs_source_release(src); if (bg) obs_source_release(bg); if (mic) obs_source_release(mic);
   obs_shutdown();
   return 0;
 }

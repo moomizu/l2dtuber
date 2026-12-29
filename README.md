@@ -62,6 +62,7 @@ It also uses each model's **own VTS movement settings** (the "parameter" list in
 | Vowel mouth shapes | Guesses A/I/U/E/O from your voice. Turn it off for a simple open/close mouth. |
 | Follow mouse cursor | How far the head and eyes turn toward your mouse. 0 = off. |
 | Follow smoothness | Higher = slower, floatier movement. |
+| Mirror eye direction | Tick this if the eyes look the opposite way to the mouse (some models are rigged mirrored). |
 | Animation frame rate | 30 is plenty. Use 24 or 15 if your game needs every bit of power. |
 | Render height | How sharp the model is. Lower it (e.g. 720) to save GPU. |
 | Clipping mask quality | Low/Medium is fine for most models. Try High if eye or mouth edges look rough. |
