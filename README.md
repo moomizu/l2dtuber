@@ -54,7 +54,7 @@ Every customisable model is built differently. Some use toggles, some use slider
 
 It also uses each model's **own VTS movement settings** (the "parameter" list in VTS). The mouth, eyes and head move the way you tuned them in VTS, including the ranges and smoothing.
 
-Eyes rest at the model's normal open level, so startled or wide-eye expressions only show if the model's settings call for them.
+Eyes rest at the model's normal open level, so wide or startled eye expressions don't get stuck on.
 
 ## Settings explained
 
