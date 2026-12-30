@@ -39,7 +39,11 @@ jobs:
           $z.Dispose()
           python tools/gen-core-shim.py _core.h | Out-File -Encoding utf8NoBOM _shim.cpp
           $a = (Get-Content _shim.cpp) -join "`n"; $b = (Get-Content src/core-shim.cpp) -join "`n"
-          if ($a.Trim() -ne $b.Trim()) { Write-Error "src/core-shim.cpp doesn't match Live2D's official header"; exit 1 }
+          if ($a.Trim() -ne $b.Trim()) {
+            Compare-Object (Get-Content src/core-shim.cpp) (Get-Content _shim.cpp) | Select-Object -First 30 | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+            Write-Host "header lines: $((Get-Content _core.h).Count)  csmApi count: $((Select-String -Path _core.h -Pattern 'csmApi').Count)"
+            Write-Error "src/core-shim.cpp doesn't match Live2D's official header"; exit 1
+          }
           Write-Host "core-shim.cpp matches Live2D's official header"
 
       - name: Build plugin
