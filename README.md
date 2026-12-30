@@ -90,13 +90,9 @@ Eyes rest at the model's normal open level, so wide or startled eye expressions 
 
 ---
 
-## Live2D
+## Credits
 
-L2DTuber is not made by or affiliated with Live2D Inc. or the OBS Project.
-
-The plugin doesn't include Live2D Cubism Core (© Live2D Inc., Live2D Proprietary Software License). You download it from Live2D's official website inside OBS, and agree to Live2D's licence yourself when you do. The plugin does include Live2D's Cubism Framework, which is under the Live2D Open Software License. Live2D's licences: <https://www.live2d.com/en/sdk/license/>
-
-L2DTuber's own code is GPL-2.0 (like OBS itself).
+Uses the Live2D Cubism SDK © Live2D Inc. (Cubism Core is downloaded separately from Live2D). Not affiliated with Live2D Inc. or the OBS Project. Licensed under GPL-2.0.
 
 ## For developers
 
