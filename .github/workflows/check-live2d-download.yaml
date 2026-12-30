@@ -1,0 +1,37 @@
+# Temporary: checks which official Live2D SDK download links work and what's inside.
+name: Check Live2D download
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Try links
+        run: |
+          $urls = @(
+            "https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.5.zip",
+            "https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.4.1.zip",
+            "https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.4.zip",
+            "https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.3.zip"
+          )
+          foreach ($u in $urls) {
+            try {
+              $r = Invoke-WebRequest -Uri $u -Method Head -UseBasicParsing -MaximumRedirection 5
+              Write-Host "OK  $($r.StatusCode) $($r.Headers['Content-Length']) bytes  $u"
+            } catch { Write-Host "FAIL $u : $($_.Exception.Message)" }
+          }
+      - name: Inspect r.5 zip
+        run: |
+          $u = "https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.5.zip"
+          try {
+            Invoke-WebRequest -Uri $u -OutFile sdk.zip -UseBasicParsing
+            Write-Host "size: $((Get-Item sdk.zip).Length)"
+            Write-Host "sha256: $((Get-FileHash sdk.zip -Algorithm SHA256).Hash)"
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $z = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path sdk.zip))
+            $z.Entries | Where-Object { $_.FullName -match "Core/(dll|include)" -or $_.FullName -match "Core/[^/]*\.(md|txt)$" } | ForEach-Object { Write-Host "$($_.Length)`t$($_.FullName)" }
+            $z.Dispose()
+          } catch { Write-Host "download failed: $($_.Exception.Message)" }
