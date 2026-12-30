@@ -1,10 +1,12 @@
-// The OBS source: "Live2D VTuber".
+// The OBS source: "L2DTuber".
 #include "l2d-model.hpp"
 #include "l2d-renderer.hpp"
 #include "lipsync.hpp"
 #include "vts-api.hpp"
 #include "vts-config.hpp"
 #include "cursor.hpp"
+#include "core-loader.hpp"
+#include "core-download.hpp"
 #include "util-files.hpp"
 #include "plugin-support.h"
 
@@ -34,6 +36,8 @@ static const int DEFAULT_IDLE_DELAY = 10;       // seconds without mouse/voice b
 static const float IDLE_FADE_IN = 1.5f;         // seconds to glide into the idle animation
 static const float IDLE_FADE_OUT = 0.6f;        // seconds to glide back out
 static const float IDLE_VOICE_LEVEL = 0.08f;    // mic level that counts as talking
+static const uint32_t MESSAGE_WIDTH = 900;      // size of the source while it's showing a message
+static const uint32_t MESSAGE_HEIGHT = 220;
 // =========================================================================
 
 #define S_MODEL "model_path"
@@ -113,6 +117,11 @@ struct L2DSource {
 
 	std::mutex statusLock;
 	std::string vtsStatus;
+
+	// on-screen message (shown instead of the model when something's missing)
+	obs_source_t *msgSource = nullptr;
+	std::string msgText;
+	std::string lastCoreStatus;
 };
 
 // ---------------------------------------------------------------------------
@@ -309,6 +318,8 @@ static void l2d_destroy(void *data)
 	if (s->worker.joinable())
 		s->worker.join();
 	detach_audio(s);
+	if (s->msgSource)
+		obs_source_release(s->msgSource);
 	obs_enter_graphics();
 	s->renderer.reset();
 	if (s->effect)
@@ -337,9 +348,54 @@ static void l2d_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, S_PORT, DEFAULT_VTS_PORT);
 }
 
+// Uses one of OBS's own text sources to draw the message.
+static void set_message(L2DSource *s, const std::string &text)
+{
+	if (text == s->msgText)
+		return;
+	s->msgText = text;
+	if (text.empty())
+		return;
+	if (!s->msgSource) {
+		for (const char *id : {"text_gdiplus_v3", "text_gdiplus_v2", "text_gdiplus", "text_ft2_source_v2",
+				       "text_ft2_source"}) {
+			if (obs_source_get_display_name(id)) {
+				s->msgSource = obs_source_create_private(id, "l2dtuber-message", nullptr);
+				break;
+			}
+		}
+		if (!s->msgSource)
+			return;
+	}
+	obs_data_t *st = obs_data_create();
+	obs_data_t *font = obs_data_create();
+	obs_data_set_string(font, "face", "Arial");
+	obs_data_set_int(font, "size", 40);
+	obs_data_set_string(font, "style", "Bold");
+	obs_data_set_obj(st, "font", font);
+	obs_data_release(font);
+	obs_data_set_string(st, "text", text.c_str());
+	obs_data_set_string(st, "align", "center");
+	obs_data_set_int(st, "color", 0xFFFFFFFF);
+	obs_data_set_int(st, "color1", 0xFFFFFFFF);
+	obs_data_set_int(st, "color2", 0xFFFFFFFF);
+	obs_data_set_bool(st, "outline", true);
+	obs_data_set_int(st, "outline_size", 4);
+	obs_data_set_int(st, "outline_color", 0xFF000000);
+	obs_source_update(s->msgSource, st);
+	obs_data_release(st);
+}
+
+static bool showing_message(L2DSource *s)
+{
+	return !s->renderer && !s->msgText.empty();
+}
+
 static uint32_t l2d_width(void *data)
 {
 	L2DSource *s = (L2DSource *)data;
+	if (showing_message(s))
+		return MESSAGE_WIDTH;
 	if (!s->renderer)
 		return 0;
 	return (uint32_t)std::lround(s->height * s->renderer->CanvasAspect());
@@ -348,6 +404,8 @@ static uint32_t l2d_width(void *data)
 static uint32_t l2d_height(void *data)
 {
 	L2DSource *s = (L2DSource *)data;
+	if (showing_message(s))
+		return MESSAGE_HEIGHT;
 	return s->renderer ? (uint32_t)s->height : 0;
 }
 
@@ -515,8 +573,22 @@ static void l2d_tick(void *data, float seconds)
 		s->snapshotChanged = false;
 	}
 
-	if (path != s->loadedPath)
+	// Live2D Cubism Core is a separate download. Until it's there, show a message instead.
+	bool core = l2d_core_loaded();
+	std::string coreStatus = core_download_status();
+	if (coreStatus != s->lastCoreStatus) { // keep the settings window's download progress fresh
+		s->lastCoreStatus = coreStatus;
+		obs_source_update_properties(s->source);
+	}
+	if (core && path != s->loadedPath)
 		load_model(s, path);
+	if (!core)
+		set_message(s, "L2DTuber needs Live2D Cubism Core.\nOpen this source's properties and click\n\"Download Live2D Cubism Core\".");
+	else if (!s->model)
+		set_message(s, path.empty() ? "L2DTuber: open this source's properties\nand pick your model's .model3.json file."
+					    : "L2DTuber couldn't load this model.\n" + s->loadError);
+	else
+		set_message(s, "");
 
 	apply_snapshot_result(s);
 
@@ -580,6 +652,17 @@ static void l2d_tick(void *data, float seconds)
 static void l2d_render(void *data, gs_effect_t *)
 {
 	L2DSource *s = (L2DSource *)data;
+	if (showing_message(s)) {
+		if (s->msgSource) {
+			uint32_t tw = obs_source_get_width(s->msgSource), th = obs_source_get_height(s->msgSource);
+			gs_matrix_push();
+			gs_matrix_translate3f((float)((int)MESSAGE_WIDTH - (int)tw) / 2.0f,
+					      (float)((int)MESSAGE_HEIGHT - (int)th) / 2.0f, 0.0f);
+			obs_source_video_render(s->msgSource);
+			gs_matrix_pop();
+		}
+		return;
+	}
 	if (!s->model || !s->renderer)
 		return;
 	uint32_t cx = l2d_width(s), cy = l2d_height(s);
@@ -697,6 +780,33 @@ static obs_properties_t *l2d_properties(void *data)
 		if (!s->modelPath.empty())
 			dir = dir_of(s->modelPath);
 	}
+	// Live2D Cubism Core (separate download from Live2D)
+	if (!l2d_core_loaded() || core_download_state() == CoreDownloadState::Done) {
+		obs_properties_t *core = obs_properties_create();
+		std::string st = core_download_status();
+		if (l2d_core_loaded()) {
+			obs_properties_add_text(core, "core_status", st.c_str(), OBS_TEXT_INFO);
+		} else {
+			obs_property_t *t = obs_properties_add_text(core, "core_help", T("CoreHelp"), OBS_TEXT_INFO);
+			obs_property_text_set_info_word_wrap(t, true);
+			obs_property_t *l1 = obs_properties_add_button(core, "core_lic1", T("CoreLicenseProprietary"), nullptr);
+			obs_property_button_set_type(l1, OBS_BUTTON_URL);
+			obs_property_button_set_url(l1, (char *)"https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html");
+			obs_property_t *l2 = obs_properties_add_button(core, "core_lic2", T("CoreLicenseOpen"), nullptr);
+			obs_property_button_set_type(l2, OBS_BUTTON_URL);
+			obs_property_button_set_url(l2, (char *)"https://www.live2d.com/eula/live2d-open-software-license-agreement_en.html");
+			obs_properties_add_button(core, "core_download", T("CoreDownload"), [](obs_properties_t *, obs_property_t *, void *) {
+				core_download_start();
+				return true;
+			});
+			if (!st.empty()) {
+				obs_property_t *p = obs_properties_add_text(core, "core_status", st.c_str(), OBS_TEXT_INFO);
+				obs_property_text_set_info_word_wrap(p, true);
+			}
+		}
+		obs_properties_add_group(props, "grp_core", T("GroupCore"), OBS_GROUP_NORMAL, core);
+	}
+
 	obs_properties_add_path(props, S_MODEL, T("Model"), OBS_PATH_FILE, "Live2D model (*.model3.json)",
 				dir.empty() ? nullptr : dir.c_str());
 
@@ -771,7 +881,7 @@ static obs_properties_t *l2d_properties(void *data)
 
 struct obs_source_info live2d_source_info = [] {
 	struct obs_source_info i = {};
-	i.id = "live2d_vt_source";
+	i.id = "l2dtuber_source";
 	i.type = OBS_SOURCE_TYPE_INPUT;
 	i.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
 	i.get_name = l2d_get_name;

@@ -33,13 +33,13 @@
     },
     "platformConfig": {
         "macos": {
-            "bundleId": "com.moomizu.obs-live2d-vt"
+            "bundleId": "com.moomizu.l2dtuber"
         }
     },
-    "name": "obs-live2d-vt",
-    "displayName": "Live2D VTuber for OBS",
+    "name": "l2dtuber",
+    "displayName": "L2DTuber",
     "version": "0.1.0",
     "author": "moomizu",
-    "website": "https://github.com/moomizu/obs-live2d-vt",
+    "website": "https://github.com/moomizu/l2dtuber",
     "email": "none@example.com"
 }

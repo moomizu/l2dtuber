@@ -21,8 +21,10 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/live2d.cmake")
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE cubism_framework)
 
 if(WIN32)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winhttp)
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+else()
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 target_sources(
@@ -37,6 +39,9 @@ target_sources(
     src/mini-ws.cpp
     src/lipsync.cpp
     src/cursor.cpp
+    src/core-loader.cpp
+    src/core-shim.cpp
+    src/core-download.cpp
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

@@ -1,13 +1,14 @@
 # Live2D Cubism dependencies.
 #
-# Nothing from Live2D is stored in this repo. At configure time we download:
-#   * Cubism Native Framework (Live2D Open Software License) from Live2D's GitHub, pinned to 5-r.5
-#   * Cubism Core (Live2D Proprietary Software License, redistributable files) from the
-#     live2d-py source package on PyPI, pinned by SHA-256. It ships the official, unmodified
-#     Core files that match Framework 5-r.5 (Core dated 2026-04-02).
+# Nothing from Live2D is stored in this repo, and the plugin itself doesn't contain Live2D's
+# Cubism Core: users download that from Live2D inside OBS (src/core-download.cpp) and the plugin
+# loads it at runtime (src/core-loader.cpp + the generated src/core-shim.cpp).
 #
-# To use your own copies instead, pass -DCUBISM_FRAMEWORK_DIR=... and/or -DCUBISM_CORE_DIR=...
-# (CUBISM_CORE_DIR is the "Core" folder from the official Cubism SDK for Native zip).
+# At build time we only need:
+#   * Cubism Native Framework (Live2D Open Software License) from Live2D's GitHub, pinned to 5-r.5
+#   * the Cubism Core *header* from Live2D's official SDK zip (pinned by SHA-256)
+#
+# To use your own copies, pass -DCUBISM_FRAMEWORK_DIR=... and/or -DCUBISM_CORE_DIR=... (the SDK's "Core" folder).
 
 include(FetchContent)
 
@@ -28,41 +29,23 @@ endif()
 
 if(NOT CUBISM_CORE_DIR)
   FetchContent_Declare(
-    cubism_core_src
-    URL https://files.pythonhosted.org/packages/a2/52/4655c6d861d0b6ad5984d6bc59a45bac7221bb0c4d8373d971e6e5ee4a1d/live2d_py-1.1.1.tar.gz
-    URL_HASH SHA256=ef3776034a3e0e0b128819e85e6fba875f008f138812f49b164f34505174e7fe
+    cubism_sdk_src
+    URL https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.5.zip
+    URL_HASH SHA256=7ff3a4bbc19c0a8728965aa522ab77eb11b252916453e68a8a78d3b71188bb12
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR do-not-add-subdirectory
   )
-  FetchContent_MakeAvailable(cubism_core_src)
-  set(CUBISM_CORE_DIR "${cubism_core_src_SOURCE_DIR}/Live2D/V3/Core")
+  FetchContent_MakeAvailable(cubism_sdk_src)
+  set(CUBISM_CORE_DIR "${cubism_sdk_src_SOURCE_DIR}/Core")
 endif()
 
 message(STATUS "Cubism Framework: ${CUBISM_FRAMEWORK_DIR}")
 message(STATUS "Cubism Core:      ${CUBISM_CORE_DIR}")
 
-# ---- Core (prebuilt static library) ----
-if(WIN32)
-  set(_core_lib "${CUBISM_CORE_DIR}/lib/windows/x86_64/143/Live2DCubismCore_MD.lib")
-elseif(APPLE)
-  if(CMAKE_OSX_ARCHITECTURES MATCHES "arm64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "arm64")
-    set(_core_lib "${CUBISM_CORE_DIR}/lib/macos/arm64/libLive2DCubismCore.a")
-  else()
-    set(_core_lib "${CUBISM_CORE_DIR}/lib/macos/x86_64/libLive2DCubismCore.a")
-  endif()
-else()
-  set(_core_lib "${CUBISM_CORE_DIR}/lib/linux/x86_64/libLive2DCubismCore.a")
+# ---- Core: header only (the library itself is loaded at runtime) ----
+if(NOT EXISTS "${CUBISM_CORE_DIR}/include/Live2DCubismCore.h")
+  message(FATAL_ERROR "Live2DCubismCore.h not found in ${CUBISM_CORE_DIR}/include")
 endif()
-
-if(NOT EXISTS "${_core_lib}")
-  message(FATAL_ERROR "Cubism Core library not found at ${_core_lib}")
-endif()
-
-add_library(cubism_core STATIC IMPORTED)
-set_target_properties(
-  cubism_core
-  PROPERTIES IMPORTED_LOCATION "${_core_lib}" INTERFACE_INCLUDE_DIRECTORIES "${CUBISM_CORE_DIR}/include"
-)
 
 # ---- Framework (compiled from source, without any of Live2D's GPU renderers) ----
 file(GLOB_RECURSE _fw_sources CONFIGURE_DEPENDS "${CUBISM_FRAMEWORK_DIR}/src/*.cpp")
@@ -70,8 +53,11 @@ list(FILTER _fw_sources EXCLUDE REGEX "/Rendering/(OpenGL|D3D9|D3D11|Metal|Vulka
 list(FILTER _fw_sources EXCLUDE REGEX "/Model/CubismUserModel\\.cpp$")
 
 add_library(cubism_framework STATIC ${_fw_sources} "${CMAKE_CURRENT_SOURCE_DIR}/src/cubism-stubs.cpp")
-target_include_directories(cubism_framework SYSTEM PUBLIC "${CUBISM_FRAMEWORK_DIR}/src")
-target_link_libraries(cubism_framework PUBLIC cubism_core)
+target_include_directories(cubism_framework SYSTEM PUBLIC "${CUBISM_FRAMEWORK_DIR}/src" "${CUBISM_CORE_DIR}/include")
+if(WIN32)
+  # match the calling convention of Live2D's Windows DLL
+  target_compile_definitions(cubism_framework PUBLIC CSM_CORE_WIN32_DLL=1)
+endif()
 set_target_properties(cubism_framework PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
   target_compile_options(cubism_framework PRIVATE /W0 /wd4819)

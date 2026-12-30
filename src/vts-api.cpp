@@ -7,7 +7,7 @@
 #include <cstring>
 #include <ctime>
 
-static const char *kPluginName = "OBS Live2D VT";
+static const char *kPluginName = "L2DTuber";
 static const char *kPluginDev = "moomizu";
 
 namespace {

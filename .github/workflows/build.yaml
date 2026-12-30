@@ -29,6 +29,19 @@ jobs:
           "pluginVersion=$($BuildSpec.version)" >> $env:GITHUB_OUTPUT
           "commitHash=$("${{ github.sha }}".Substring(0,9))" >> $env:GITHUB_OUTPUT
 
+      - name: Check Live2D function list matches the official header
+        run: |
+          Invoke-WebRequest -Uri "https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.5.zip" -OutFile _sdk.zip -UseBasicParsing
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path _sdk.zip))
+          $e = $z.GetEntry("CubismSdkForNative-5-r.5/Core/include/Live2DCubismCore.h")
+          [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, "$PWD/_core.h", $true)
+          $z.Dispose()
+          python tools/gen-core-shim.py _core.h | Out-File -Encoding utf8NoBOM _shim.cpp
+          $a = (Get-Content _shim.cpp) -join "`n"; $b = (Get-Content src/core-shim.cpp) -join "`n"
+          if ($a.Trim() -ne $b.Trim()) { Write-Error "src/core-shim.cpp doesn't match Live2D's official header"; exit 1 }
+          Write-Host "core-shim.cpp matches Live2D's official header"
+
       - name: Build plugin
         uses: ./.github/actions/build-plugin
         with:
@@ -59,13 +72,13 @@ jobs:
         run: |
           $zip = Get-ChildItem release/*windows-x64*.zip | Select-Object -First 1
           New-Item -ItemType Directory -Force -Path _builds | Out-Null
-          Copy-Item $zip.FullName "_builds/obs-live2d-vt-windows-x64.zip"
+          Copy-Item $zip.FullName "_builds/l2dtuber-windows-x64.zip"
           # Same files, laid out to unzip straight into C:\Program Files\obs-studio\
           Expand-Archive $zip.FullName -DestinationPath _pf_src -Force
-          New-Item -ItemType Directory -Force -Path _pf/obs-studio/obs-plugins/64bit, _pf/obs-studio/data/obs-plugins/obs-live2d-vt | Out-Null
-          Copy-Item _pf_src/obs-live2d-vt/bin/64bit/* _pf/obs-studio/obs-plugins/64bit/
-          Copy-Item _pf_src/obs-live2d-vt/data/* _pf/obs-studio/data/obs-plugins/obs-live2d-vt/ -Recurse
-          Compress-Archive -Path _pf/obs-studio -DestinationPath "_builds/obs-live2d-vt-ProgramFiles.zip"
+          New-Item -ItemType Directory -Force -Path _pf/obs-studio/obs-plugins/64bit, _pf/obs-studio/data/obs-plugins/l2dtuber | Out-Null
+          Copy-Item _pf_src/l2dtuber/bin/64bit/* _pf/obs-studio/obs-plugins/64bit/
+          Copy-Item _pf_src/l2dtuber/data/* _pf/obs-studio/data/obs-plugins/l2dtuber/ -Recurse
+          Compress-Archive -Path _pf/obs-studio -DestinationPath "_builds/l2dtuber-ProgramFiles.zip"
           Set-Location _builds
           git init -q -b builds
           git config user.name "github-actions"
