@@ -4,9 +4,10 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ['*']
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
 permissions:
   contents: write
 jobs:
@@ -65,11 +66,26 @@ jobs:
           name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64-${{ steps.setup.outputs.commitHash }}
           path: ${{ github.workspace }}/release/${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64*.*
 
-      - name: Attach zip to release (tags only)
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@9d7c94cfd0a1f3ed45544c887983e9fa900f0564
+      - name: Make the Program Files zip
+        if: github.event_name == 'release'
+        run: |
+          $zip = Get-ChildItem release/*windows-x64*.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath _rel_src -Force
+          New-Item -ItemType Directory -Force -Path _rel/obs-studio/obs-plugins/64bit, _rel/obs-studio/data/obs-plugins/l2dtuber | Out-Null
+          Copy-Item _rel_src/l2dtuber/bin/64bit/* _rel/obs-studio/obs-plugins/64bit/
+          Copy-Item _rel_src/l2dtuber/data/* _rel/obs-studio/data/obs-plugins/l2dtuber/ -Recurse
+          New-Item -ItemType Directory -Force -Path _upload | Out-Null
+          Compress-Archive -Path _rel/obs-studio -DestinationPath "_upload/l2dtuber-ProgramFiles.zip"
+          Copy-Item $zip.FullName "_upload/l2dtuber-windows-x64.zip"
+
+      - name: Attach zips to the release you published
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
         with:
-          files: ${{ github.workspace }}/release/*.zip
+          tag_name: ${{ github.event.release.tag_name }}
+          files: |
+            _upload/l2dtuber-ProgramFiles.zip
+            _upload/l2dtuber-windows-x64.zip
 
       - name: Save zip to the "builds" branch (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
