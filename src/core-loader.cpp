@@ -1,10 +1,10 @@
-#include "core-loader.hpp"
-#include "l2d-model.hpp"
-#include "plugin-support.h"
-
 #include <obs-module.h>
 #include <util/platform.h>
 #include <util/bmem.h>
+
+#include "core-loader.hpp"
+#include "l2d-model.hpp"
+#include "plugin-support.h"
 
 #include <mutex>
 #include <vector>
