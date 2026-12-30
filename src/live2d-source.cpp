@@ -78,7 +78,7 @@ struct L2DSource {
 	bool idleOn = true;
 	int idleDelay = DEFAULT_IDLE_DELAY;
 	int vtsPort = DEFAULT_VTS_PORT;
-	std::string token;
+	std::string tokenFromSettings;
 	std::string snapshotJson;
 	bool snapshotChanged = false;
 
@@ -123,6 +123,42 @@ struct L2DSource {
 	std::string msgText;
 	std::string lastCoreStatus;
 };
+
+// ---------------------------------------------------------------------------
+// VTube Studio "pass" (token): one for the whole plugin, kept in its settings folder,
+// so VTS only asks for permission once.
+
+static std::mutex g_tokenLock;
+
+static std::string token_file()
+{
+	char *p = obs_module_config_path("vts-token.txt");
+	std::string out = p ? p : "";
+	bfree(p);
+	return out;
+}
+
+static std::string load_vts_token()
+{
+	std::lock_guard<std::mutex> g(g_tokenLock);
+	std::string path = token_file();
+	char *text = path.empty() ? nullptr : os_quick_read_utf8_file(path.c_str());
+	std::string tok = text ? text : "";
+	bfree(text);
+	while (!tok.empty() && (tok.back() == '\n' || tok.back() == '\r' || tok.back() == ' '))
+		tok.pop_back();
+	return tok;
+}
+
+static void save_vts_token(const std::string &tok)
+{
+	std::lock_guard<std::mutex> g(g_tokenLock);
+	std::string path = token_file();
+	if (path.empty())
+		return;
+	os_mkdirs(dir_of(path).c_str());
+	os_quick_write_utf8_file(path.c_str(), tok.c_str(), tok.size(), false);
+}
 
 // ---------------------------------------------------------------------------
 // audio
@@ -293,7 +329,7 @@ static void l2d_update(void *data, obs_data_t *settings)
 	s->blinkOn = obs_data_get_bool(settings, S_BLINK);
 	s->breathOn = obs_data_get_bool(settings, S_BREATH);
 	s->vtsPort = (int)obs_data_get_int(settings, S_PORT);
-	s->token = obs_data_get_string(settings, S_TOKEN);
+	s->tokenFromSettings = obs_data_get_string(settings, S_TOKEN);
 	std::string snap = obs_data_get_string(settings, S_SNAPSHOT);
 	if (snap != s->snapshotJson) {
 		s->snapshotJson = snap;
@@ -517,7 +553,7 @@ static void apply_snapshot_result(L2DSource *s)
 
 	obs_data_t *settings = obs_source_get_settings(s->source);
 	if (!r.newToken.empty())
-		obs_data_set_string(settings, S_TOKEN, r.newToken.c_str());
+		save_vts_token(r.newToken);
 
 	if (r.ok && s->model) {
 		// Make sure VTS has the same model loaded as OBS.
@@ -706,8 +742,10 @@ static bool snapshot_clicked(obs_properties_t *, obs_property_t *, void *data)
 	{
 		std::lock_guard<std::mutex> g(s->settingsLock);
 		port = s->vtsPort;
-		token = s->token;
 	}
+	token = load_vts_token();
+	if (token.empty()) // older versions kept it in the source's settings
+		token = s->tokenFromSettings;
 	set_vts_status(s, token.empty() ? "⏳ Connecting… click \"Allow\" in VTube Studio when it asks."
 					: "⏳ Copying from VTube Studio…");
 	s->working = true;
