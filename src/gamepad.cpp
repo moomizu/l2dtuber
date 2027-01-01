@@ -37,7 +37,8 @@ static XInputGetStateFn load_xinput()
 		return fn;
 	tried = true;
 	// Built into Windows 10/11 (xinput1_4); older name as a fallback.
-	for (const wchar_t *dll : {L"xinput1_4.dll", L"xinput9_1_0.dll", L"xinput1_3.dll"}) {
+	static const wchar_t *const dlls[] = {L"xinput1_4.dll", L"xinput9_1_0.dll", L"xinput1_3.dll"};
+	for (const wchar_t *dll : dlls) {
 		HMODULE h = LoadLibraryW(dll);
 		if (h) {
 			fn = (XInputGetStateFn)GetProcAddress(h, "XInputGetState");
