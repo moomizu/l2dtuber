@@ -827,16 +827,19 @@ static obs_properties_t *l2d_properties(void *data)
 		} else {
 			obs_property_t *t = obs_properties_add_text(core, "core_help", T("CoreHelp"), OBS_TEXT_INFO);
 			obs_property_text_set_info_word_wrap(t, true);
-			obs_property_t *l1 = obs_properties_add_button(core, "core_lic1", T("CoreLicenseProprietary"), nullptr);
+			obs_property_t *l1 = obs_properties_add_button2(core, "core_lic1", T("CoreLicenseProprietary"), nullptr, nullptr);
 			obs_property_button_set_type(l1, OBS_BUTTON_URL);
 			obs_property_button_set_url(l1, (char *)"https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html");
-			obs_property_t *l2 = obs_properties_add_button(core, "core_lic2", T("CoreLicenseOpen"), nullptr);
+			obs_property_t *l2 = obs_properties_add_button2(core, "core_lic2", T("CoreLicenseOpen"), nullptr, nullptr);
 			obs_property_button_set_type(l2, OBS_BUTTON_URL);
 			obs_property_button_set_url(l2, (char *)"https://www.live2d.com/eula/live2d-open-software-license-agreement_en.html");
-			obs_properties_add_button(core, "core_download", T("CoreDownload"), [](obs_properties_t *, obs_property_t *, void *) {
-				core_download_start();
-				return true;
-			});
+			obs_properties_add_button2(
+				core, "core_download", T("CoreDownload"),
+				[](obs_properties_t *, obs_property_t *, void *) {
+					core_download_start();
+					return true;
+				},
+				nullptr);
 			if (!st.empty()) {
 				obs_property_t *p = obs_properties_add_text(core, "core_status", st.c_str(), OBS_TEXT_INFO);
 				obs_property_text_set_info_word_wrap(p, true);
@@ -852,8 +855,8 @@ static obs_properties_t *l2d_properties(void *data)
 	obs_properties_t *vts = obs_properties_create();
 	obs_property_t *info = obs_properties_add_text(vts, "vts_help", T("VtsHelp"), OBS_TEXT_INFO);
 	obs_property_text_set_info_word_wrap(info, true);
-	obs_properties_add_button(vts, "vts_snapshot_btn", T("TakeSnapshot"), snapshot_clicked);
-	obs_properties_add_button(vts, "vts_clear_btn", T("ClearSnapshot"), clear_clicked);
+	obs_properties_add_button2(vts, "vts_snapshot_btn", T("TakeSnapshot"), snapshot_clicked, s);
+	obs_properties_add_button2(vts, "vts_clear_btn", T("ClearSnapshot"), clear_clicked, s);
 	std::string status;
 	{
 		std::lock_guard<std::mutex> g(s->statusLock);

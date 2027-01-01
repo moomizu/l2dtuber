@@ -66,25 +66,19 @@ jobs:
           name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64-${{ steps.setup.outputs.commitHash }}
           path: ${{ github.workspace }}/release/${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64*.*
 
-      - name: Make the Program Files zip
+      - name: Prepare the zip
         if: github.event_name == 'release'
         run: |
           $zip = Get-ChildItem release/*windows-x64*.zip | Select-Object -First 1
-          Expand-Archive $zip.FullName -DestinationPath _rel_src -Force
-          New-Item -ItemType Directory -Force -Path _rel/obs-studio/obs-plugins/64bit, _rel/obs-studio/data/obs-plugins/l2dtuber | Out-Null
-          Copy-Item _rel_src/l2dtuber/bin/64bit/* _rel/obs-studio/obs-plugins/64bit/
-          Copy-Item _rel_src/l2dtuber/data/* _rel/obs-studio/data/obs-plugins/l2dtuber/ -Recurse
           New-Item -ItemType Directory -Force -Path _upload | Out-Null
-          Compress-Archive -Path _rel/obs-studio -DestinationPath "_upload/l2dtuber-ProgramFiles.zip"
           Copy-Item $zip.FullName "_upload/l2dtuber-windows-x64.zip"
 
-      - name: Attach zips to the release you published
+      - name: Attach the zip to the release you published
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name }}
           files: |
-            _upload/l2dtuber-ProgramFiles.zip
             _upload/l2dtuber-windows-x64.zip
 
       - name: Save zip to the "builds" branch (main only)
@@ -93,12 +87,6 @@ jobs:
           $zip = Get-ChildItem release/*windows-x64*.zip | Select-Object -First 1
           New-Item -ItemType Directory -Force -Path _builds | Out-Null
           Copy-Item $zip.FullName "_builds/l2dtuber-windows-x64.zip"
-          # Same files, laid out to unzip straight into C:\Program Files\obs-studio\
-          Expand-Archive $zip.FullName -DestinationPath _pf_src -Force
-          New-Item -ItemType Directory -Force -Path _pf/obs-studio/obs-plugins/64bit, _pf/obs-studio/data/obs-plugins/l2dtuber | Out-Null
-          Copy-Item _pf_src/l2dtuber/bin/64bit/* _pf/obs-studio/obs-plugins/64bit/
-          Copy-Item _pf_src/l2dtuber/data/* _pf/obs-studio/data/obs-plugins/l2dtuber/ -Recurse
-          Compress-Archive -Path _pf/obs-studio -DestinationPath "_builds/l2dtuber-ProgramFiles.zip"
           Set-Location _builds
           git init -q -b builds
           git config user.name "github-actions"

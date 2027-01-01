@@ -14,14 +14,15 @@ A lightweight Live2D VTuber source for OBS Studio. Your model shows up as a norm
 
 ## Install (Windows)
 
-1. Download **l2dtuber-ProgramFiles.zip** from the **Releases** section on the right of this page (open the newest release, then the zip under **Assets**).
+Needs OBS Studio 33 or newer.
+
+1. Download **l2dtuber-windows-x64.zip** from the **Releases** section on the right of this page (open the newest release, then the zip under **Assets**).
 2. Close OBS.
-3. Open the zip. Inside is one `obs-studio` folder. Copy it, then paste it into `C:\Program Files\`. Windows merges it with your existing OBS folder. Click **Continue** if it asks for admin permission. You should end up with:
-   - `C:\Program Files\obs-studio\obs-plugins\64bit\l2dtuber.dll`
-   - `C:\Program Files\obs-studio\data\obs-plugins\l2dtuber\live2d.effect`
+3. Open the zip. Inside is one `l2dtuber` folder. Copy it, then paste it into `C:\ProgramData\obs-studio\plugins\`. If the `plugins` folder doesn't exist yet, make it. (`ProgramData` is hidden, so paste the path into File Explorer's address bar.) You should end up with:
+   - `C:\ProgramData\obs-studio\plugins\l2dtuber\bin\64bit\l2dtuber.dll`
 4. Open OBS.
 
-To uninstall, delete those two things (the `.dll`/`.pdb` files and the `l2dtuber` data folder).
+To uninstall, delete the `l2dtuber` folder.
 
 ## Set it up
 
@@ -100,5 +101,5 @@ Uses the Live2D Cubism SDK © Live2D Inc. (Cubism Core is downloaded separately 
 - Cubism Core is loaded at runtime: `src/core-loader.cpp` opens the downloaded library, and `src/core-shim.cpp` (generated from Live2D's header by `tools/gen-core-shim.py`) forwards each Core function to it. CI checks the shim still matches the official header. `src/core-download.cpp` does the in-OBS download (pinned URL + SHA-256).
 - Drawing is done with OBS's own graphics API (`src/l2d-renderer.cpp` + `data/live2d.effect`), so it works on Direct3D 11 and OpenGL and doesn't fight OBS for GPU state.
 - `src/vts-config.cpp` reads `.vtube.json`. `src/vts-api.cpp` + `src/mini-ws.cpp` take the snapshot over VTS's local WebSocket API. `src/lipsync.cpp` does loudness and vowel detection (LPC formants).
-- GitHub Actions builds the Windows x64 zip on every push to `main` and keeps the latest test zips on the `builds` branch. Publishing a GitHub Release builds that version and attaches the zips to it.
+- Built against OBS Studio 33.1. GitHub Actions builds the Windows x64 zip on every push to `main` and keeps the latest test zip on the `builds` branch. Publishing a GitHub Release builds that version and attaches the zip to it.
 - `tests/` has the headless test setup (real libobs + Mesa), a fake VTube Studio API server, and the vowel/CPU benchmarks.
