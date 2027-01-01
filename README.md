@@ -4,8 +4,8 @@ A lightweight Live2D VTuber source for OBS Studio. Your model shows up as a norm
 
 - 🎤 **Mouth moves with your mic**, including A / I / U / E / O mouth shapes
 - 👀 **Automatic blinking and breathing**
-- 💤 **Idle animation**: plays the model's VTS idle animation after a while with no mouse movement and no talking, and glides smoothly in and out of it
-- 🖱️ **Head and eyes follow your mouse cursor**
+- 💤 **Idle animation**: plays the model's VTS idle animation after a while with no mouse or controller movement and no talking, and glides smoothly in and out of it
+- 🖱️ **Head and eyes follow your mouse cursor**, or your controller's stick when you're playing with one
 - 🎨 **Uses your VTube Studio setup**: toggles, outfit pieces and colour edits
 - 🪶 **Light**: about 0.1–1 ms of CPU per update. It runs at 30 fps by default, and does nothing at all while the source is hidden.
 - 📷 No camera or face tracking needed
@@ -70,8 +70,10 @@ Eyes rest at the model's normal open level, so wide or startled eye expressions 
 | Follow mouse cursor (%) | How far the head and eyes turn toward your mouse. 0 = off. |
 | Follow smoothness (%) | Higher = slower, floatier movement. |
 | Mirror eyes | Tick this if the eyes look the opposite way to the mouse (some models are rigged mirrored). |
+| Follow controller | Head and eyes follow a controller stick. Whatever you used last (mouse or controller) wins. |
+| Stick | Which stick to follow. Auto follows whichever stick is moving more. |
 | Idle animation | Plays the idle animation set for the model in VTS (or the model's own "Idle" motion if VTS has none). |
-| Idle after (seconds) | How long with no mouse movement and no talking before the idle animation glides in. 0 = always idle. Moving the mouse or talking glides it back out. |
+| Idle after (seconds) | How long with no mouse or stick movement and no talking before the idle animation glides in. 0 = always idle. Moving the mouse or a stick, or talking, glides it back out. |
 | Automatic blinking | Random blinks every 2–6 seconds. |
 | Automatic breathing | Gentle breathing movement. |
 | Animation frame rate | 30 is plenty. Use 24 or 15 on a low-end PC or when a game needs every bit of power. |

@@ -39,6 +39,7 @@ target_sources(
     src/mini-ws.cpp
     src/lipsync.cpp
     src/cursor.cpp
+    src/gamepad.cpp
     src/core-loader.cpp
     src/core-shim.cpp
     src/core-download.cpp

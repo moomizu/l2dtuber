@@ -5,6 +5,7 @@
 #include "vts-api.hpp"
 #include "vts-config.hpp"
 #include "cursor.hpp"
+#include "gamepad.hpp"
 #include "core-loader.hpp"
 #include "core-download.hpp"
 #include "util-files.hpp"
@@ -32,6 +33,7 @@ static const int DEFAULT_MIC_SENS = 12;         // dB boost before the mouth rea
 static const int DEFAULT_MIC_GATE = -50;        // dBFS, quieter than this = mouth closed
 static const int DEFAULT_VTS_PORT = 8001;
 static const float MAX_HEAD_ANGLE = 30.0f;      // degrees at full follow
+static const float PAD_RETURN_DELAY = 0.4f;     // seconds after letting go of the stick before looking ahead again
 static const int DEFAULT_IDLE_DELAY = 10;       // seconds without mouse/voice before idle starts
 static const float IDLE_FADE_IN = 1.5f;         // seconds to glide into the idle animation
 static const float IDLE_FADE_OUT = 0.6f;        // seconds to glide back out
@@ -51,6 +53,8 @@ static const uint32_t MESSAGE_HEIGHT = 220;
 #define S_FOLLOW "follow_mouse"
 #define S_FOLLOW_SMOOTH "follow_smooth"
 #define S_MIRROR_EYES "mirror_eyes"
+#define S_PAD "follow_pad"
+#define S_PAD_STICK "follow_pad_stick"
 #define S_IDLE "idle_anim"
 #define S_IDLE_DELAY "idle_delay"
 #define S_BLINK "auto_blink"
@@ -75,6 +79,8 @@ struct L2DSource {
 	float followSmooth = DEFAULT_FOLLOW_SMOOTH / 100.0f;
 	bool blinkOn = true, breathOn = true;
 	bool mirrorEyes = false;
+	bool padOn = true;
+	int padStick = 0; // 0 auto, 1 left, 2 right
 	bool idleOn = true;
 	int idleDelay = DEFAULT_IDLE_DELAY;
 	int vtsPort = DEFAULT_VTS_PORT;
@@ -100,6 +106,9 @@ struct L2DSource {
 	float blinkTimer = 3, blinkPhase = -1;
 	float idleTimer = 0, idleProgress = 0;
 	float lastMouseX = 0, lastMouseY = 0;
+	bool usingPad = false;   // true when the controller was used more recently than the mouse
+	float padIdleTime = 0;   // seconds since the chosen stick was last pushed
+	float padX = 0, padY = 0; // where the stick last pointed
 	std::mt19937 rng{std::random_device{}()};
 
 	// audio
@@ -324,6 +333,8 @@ static void l2d_update(void *data, obs_data_t *settings)
 	s->follow = (float)obs_data_get_int(settings, S_FOLLOW) / 100.0f;
 	s->followSmooth = (float)obs_data_get_int(settings, S_FOLLOW_SMOOTH) / 100.0f;
 	s->mirrorEyes = obs_data_get_bool(settings, S_MIRROR_EYES);
+	s->padOn = obs_data_get_bool(settings, S_PAD);
+	s->padStick = (int)obs_data_get_int(settings, S_PAD_STICK);
 	s->idleOn = obs_data_get_bool(settings, S_IDLE);
 	s->idleDelay = (int)obs_data_get_int(settings, S_IDLE_DELAY);
 	s->blinkOn = obs_data_get_bool(settings, S_BLINK);
@@ -374,6 +385,8 @@ static void l2d_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, S_FOLLOW, DEFAULT_FOLLOW);
 	obs_data_set_default_int(settings, S_FOLLOW_SMOOTH, DEFAULT_FOLLOW_SMOOTH);
 	obs_data_set_default_bool(settings, S_MIRROR_EYES, false);
+	obs_data_set_default_bool(settings, S_PAD, true);
+	obs_data_set_default_int(settings, S_PAD_STICK, 0);
 	obs_data_set_default_bool(settings, S_IDLE, true);
 	obs_data_set_default_int(settings, S_IDLE_DELAY, DEFAULT_IDLE_DELAY);
 	obs_data_set_default_bool(settings, S_BLINK, true);
@@ -446,8 +459,8 @@ static uint32_t l2d_height(void *data)
 }
 
 // Fake "face tracking" from mouse + timers + mic.
-static L2DInputs make_inputs(L2DSource *s, float dt, float follow, float followSmooth, bool mirrorEyes, bool blinkOn,
-			     bool breathOn, bool idleOn, int idleDelay)
+static L2DInputs make_inputs(L2DSource *s, float dt, float follow, float followSmooth, bool mirrorEyes, bool padOn,
+			     int padStick, bool blinkOn, bool breathOn, bool idleOn, int idleDelay)
 {
 	L2DInputs in;
 
@@ -458,8 +471,36 @@ static L2DInputs make_inputs(L2DSource *s, float dt, float follow, float followS
 		s->lastMouseX = rawX;
 		s->lastMouseY = rawY;
 	}
+	if (mouseMoved)
+		s->usingPad = false;
+
+	// Controller: follows the chosen stick (Auto = whichever stick is pushed further).
+	bool padMoved = false;
+	float lx, ly, rx, ry;
+	if (padOn && gamepad_read(&lx, &ly, &rx, &ry)) {
+		float lm = lx * lx + ly * ly, rm = rx * rx + ry * ry;
+		bool useRight = padStick == 2 || (padStick == 0 && rm > lm);
+		float sx = useRight ? rx : lx, sy = useRight ? ry : ly;
+		if (sx != 0 || sy != 0) {
+			padMoved = true;
+			s->usingPad = true;
+			s->padIdleTime = 0;
+			s->padX = sx;
+			s->padY = sy;
+		}
+	}
+	if (!padOn)
+		s->usingPad = false;
+	if (!padMoved)
+		s->padIdleTime += dt;
+
 	float mx = 0, my = 0;
-	if (follow > 0 && haveMouse) {
+	if (follow > 0 && s->usingPad) {
+		if (s->padIdleTime < PAD_RETURN_DELAY) { // stick let go: glide back to looking ahead
+			mx = s->padX;
+			my = s->padY;
+		}
+	} else if (follow > 0 && haveMouse) {
 		mx = std::clamp(rawX, -1.0f, 1.0f);
 		my = std::clamp(rawY, -1.0f, 1.0f);
 	}
@@ -524,9 +565,9 @@ static L2DInputs make_inputs(L2DSource *s, float dt, float follow, float followS
 	in.mouthFunnel = fu * lr.volume;
 	in.mouthPucker = pu * lr.volume;
 
-	// Idle animation: starts after idleDelay seconds with no mouse movement and no talking,
+	// Idle animation: starts after idleDelay seconds with no mouse/stick movement and no talking,
 	// glides in and out smoothly.
-	if (mouseMoved || lr.volume > IDLE_VOICE_LEVEL)
+	if (mouseMoved || padMoved || lr.volume > IDLE_VOICE_LEVEL)
 		s->idleTimer = 0;
 	else
 		s->idleTimer += dt;
@@ -589,7 +630,8 @@ static void l2d_tick(void *data, float seconds)
 	std::string path, audio;
 	int fps;
 	float follow, followSmooth;
-	bool mirrorEyes, blinkOn, breathOn, idleOn, snapChanged;
+	bool mirrorEyes, padOn, blinkOn, breathOn, idleOn, snapChanged;
+	int padStick;
 	int idleDelay;
 	std::string snapJson;
 	{
@@ -600,6 +642,8 @@ static void l2d_tick(void *data, float seconds)
 		follow = s->follow;
 		followSmooth = s->followSmooth;
 		mirrorEyes = s->mirrorEyes;
+		padOn = s->padOn;
+		padStick = s->padStick;
 		idleOn = s->idleOn;
 		idleDelay = s->idleDelay;
 		blinkOn = s->blinkOn;
@@ -673,7 +717,7 @@ static void l2d_tick(void *data, float seconds)
 	s->accum = s->accum >= step ? std::fmod(s->accum, step) : 0.0f;
 	s->time += dt;
 
-	L2DInputs in = make_inputs(s, dt, follow, followSmooth, mirrorEyes, blinkOn, breathOn, idleOn, idleDelay);
+	L2DInputs in = make_inputs(s, dt, follow, followSmooth, mirrorEyes, padOn, padStick, blinkOn, breathOn, idleOn, idleDelay);
 	s->model->Update(dt, in);
 	static const bool debugInputs = getenv("L2D_DEBUG_INPUTS") != nullptr;
 	if (debugInputs)
@@ -898,6 +942,16 @@ static obs_properties_t *l2d_properties(void *data)
 	obs_properties_add_int_slider(mv, S_FOLLOW, T("FollowMouse"), 0, 100, 1);
 	obs_properties_add_int_slider(mv, S_FOLLOW_SMOOTH, T("FollowSmooth"), 0, 100, 1);
 	obs_properties_add_bool(mv, S_MIRROR_EYES, T("MirrorEyes"));
+	obs_property_t *pad = obs_properties_add_bool(mv, S_PAD, T("FollowPad"));
+	obs_property_t *stick =
+		obs_properties_add_list(mv, S_PAD_STICK, T("PadStick"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(stick, T("StickAuto"), 0);
+	obs_property_list_add_int(stick, T("StickLeft"), 1);
+	obs_property_list_add_int(stick, T("StickRight"), 2);
+	obs_property_set_modified_callback(pad, [](obs_properties_t *ps, obs_property_t *, obs_data_t *st) {
+		obs_property_set_visible(obs_properties_get(ps, S_PAD_STICK), obs_data_get_bool(st, S_PAD));
+		return true;
+	});
 	obs_properties_add_bool(mv, S_IDLE, T("IdleAnim"));
 	obs_properties_add_int_slider(mv, S_IDLE_DELAY, T("IdleDelay"), 0, 120, 1);
 	obs_properties_add_bool(mv, S_BLINK, T("AutoBlink"));
